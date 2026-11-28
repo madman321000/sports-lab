@@ -1,0 +1,152 @@
+name: approval
+
+# Posts the `approval` commit status when the repo owner comments `/approve <short-sha>`
+# on a PR. Runs from the default branch's definition (issue_comment), so a PR cannot
+# change it. It never checks out or runs PR code: the logic is embedded below and
+# talks only to the GitHub API. All event data reaches the script via environment
+# variables and is validated there. Tests: tests/test_workflows.py.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  pull-requests: read
+  statuses: write
+
+jobs:
+  approval:
+    name: approval
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/approve ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate owner approval and post status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IS_PULL_REQUEST: ${{ github.event.issue.pull_request && 'true' || 'false' }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
+          OWNER_LOGIN: ${{ github.event.repository.owner.login }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          cat > "$RUNNER_TEMP/approval.py" <<'APPROVAL_PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.request
+
+          APPROVE_RE = re.compile(r"/approve ([0-9a-f]{7,40})")
+          SHA_RE = re.compile(r"[0-9a-f]{40}")
+          REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+          CONTEXT = "approval"
+          LABEL = "protected-change-approved"
+          # Keep in sync with scripts/check_protected.py (enforced by tests).
+          PROTECTED = (
+              ".github/",
+              ".githooks/",
+              ".claude/",
+              "scripts/guard.py",
+              "scripts/check_readme.py",
+              "scripts/check_protected.py",
+              ".gitignore",
+              "AGENTS.md",
+              "CLAUDE.md",
+          )
+          MAX_FILE_PAGES = 30  # the API lists at most 3000 files per PR
+
+
+          def parse_approve(body):
+              """Return the short SHA if body is exactly '/approve <7-40 hex>', else None."""
+              m = APPROVE_RE.fullmatch(body) if isinstance(body, str) else None
+              return m.group(1) if m else None
+
+
+          def is_owner(login, owner_login, association):
+              return bool(login) and login == owner_login and association == "OWNER"
+
+
+          def sha_matches(short, head):
+              return bool(short) and bool(SHA_RE.fullmatch(head or "")) and head.startswith(short)
+
+
+          def protected_hits(paths):
+              return [p for p in paths
+                      if any(p.startswith(e) if e.endswith("/") else p == e for e in PROTECTED)]
+
+
+          def decide(*, body, login, owner_login, association, pr, files):
+              """Return None to ignore silently, else (state, description) for the PR head."""
+              short = parse_approve(body)
+              if short is None or not is_owner(login, owner_login, association):
+                  return None
+              if pr.get("state") != "open":
+                  return None
+              head = (pr.get("head") or {}).get("sha", "")
+              if not sha_matches(short, head):
+                  return None
+              labels = {lab.get("name") for lab in pr.get("labels") or []}
+              if protected_hits(files) and LABEL not in labels:
+                  return ("failure", f"Protected paths changed: add label {LABEL}, then re-approve")
+              return ("success", f"Approved by owner at {head[:7]}")
+
+
+          def api(method, path, token, payload=None):
+              base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(base + path, data=data, method=method, headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "sports-lab-approval",
+              })
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.load(resp)
+
+
+          def pr_files(repo, number, token):
+              files = []
+              for page in range(1, MAX_FILE_PAGES + 1):
+                  batch = api("GET", f"/repos/{repo}/pulls/{number}/files?per_page=100&page={page}", token)
+                  for f in batch:
+                      files.append(f.get("filename", ""))
+                      if f.get("previous_filename"):
+                          files.append(f["previous_filename"])
+                  if len(batch) < 100:
+                      return files
+              return files + [".github/"]  # list truncated: fail closed, require the label
+
+
+          def main():
+              env = os.environ
+              body = env.get("COMMENT_BODY", "")
+              login, owner = env.get("COMMENTER", ""), env.get("OWNER_LOGIN", "")
+              association = env.get("ASSOCIATION", "")
+              if env.get("IS_PULL_REQUEST") != "true":
+                  return 0
+              if parse_approve(body) is None or not is_owner(login, owner, association):
+                  return 0
+              repo, number = env.get("REPO", ""), env.get("PR_NUMBER", "")
+              if not REPO_RE.fullmatch(repo) or not number.isdigit():
+                  return 0
+              token = env["GITHUB_TOKEN"]
+              pr = api("GET", f"/repos/{repo}/pulls/{number}", token)
+              result = decide(body=body, login=login, owner_login=owner, association=association,
+                              pr=pr, files=pr_files(repo, number, token))
+              if result is None:
+                  return 0
+              state, description = result
+              head = pr["head"]["sha"]
+              api("POST", f"/repos/{repo}/statuses/{head}", token,
+                  {"state": state, "context": CONTEXT, "description": description})
+              print(f"approval: posted {state} on {head[:7]}")
+              return 0
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          APPROVAL_PY
+          python3 "$RUNNER_TEMP/approval.py"
