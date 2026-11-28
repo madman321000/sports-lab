@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_protected  # noqa: E402
+
 CLAUDE_MD = ROOT / "CLAUDE.md"
 NEXT_SKILL = ROOT / ".claude" / "skills" / "next" / "SKILL.md"
 REVIEWER = ROOT / ".claude" / "agents" / "pr-reviewer.md"

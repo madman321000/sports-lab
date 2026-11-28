@@ -20,7 +20,7 @@ every run either with a question for the owner or with an open PR that
 Stop, say exactly what is needed and why, and wait, when the work would:
 
 - change a protected path: `.github/`, `.githooks/`, `.claude/`, `CLAUDE.md`,
-  `AGENTS.md`, `.gitignore`, `scripts/guard.py`, `scripts/check_readme.py`,
+  `AGENTS.md` (except adding Commands entries, see step 5), `.gitignore`, `scripts/guard.py`, `scripts/check_readme.py`,
   `scripts/check_protected.py`, or (from M1) eval code, eval fixtures, or the holdout.
   Only the owner may add the `protected-change-approved` label;
 - touch eval or holdout code, or read the holdout season;
@@ -82,6 +82,7 @@ Otherwise write it, for example `docs/specs/m0a-harness-shell.md`, with these se
 8. Open questions.
 9. `Status: draft` (changed to `Status: approved` only after the owner says yes).
 
+Write the draft uncommitted: it is committed only on the module branch in step 5.
 Structure only: no findings, metrics, or strategy notes. Then show the owner a short
 summary and ask exactly one approval question. List anything the owner must do
 themselves before the milestone can finish (accounts, tokens, paid data, decisions).
@@ -130,7 +131,8 @@ fixed or listed.
    fix it (at most 3 attempts), rerun the full local checks, and push.
 4. If any commit landed after the last review, run `pr-reviewer` again on the new
    head and handle its findings as in step 6 before going on. The owner must never be
-   asked to approve a head that was not reviewed.
+   asked to approve a head that was not reviewed. Update the PR description's
+   review counts afterwards.
 5. Tell the owner the exact comment to post, `/approve <short-sha>` for the current
    head, and that they merge it themselves. Then stop.
 

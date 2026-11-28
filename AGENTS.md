@@ -28,7 +28,6 @@ Only these exist. Do not assume a command exists until it is listed here.
 - README drift check: `python3 scripts/check_readme.py`
 - Protected-paths check: `git diff --name-only --no-renames main...HEAD | LABELS_JSON='[]' python3 scripts/check_protected.py`
 - Secret scan of history: `gitleaks git --redact .` (the guard uses gitleaks automatically when installed, otherwise a regex fallback)
-
 - Continue milestone work: run `/next` in Claude Code (`.claude/skills/next/SKILL.md`).
 
 TODO, not built yet: install, lint, run harness, run evals.

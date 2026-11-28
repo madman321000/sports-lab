@@ -107,7 +107,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 
 | Milestone | Status |
 |---|---|
-| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection done; harness modules next |
+| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection, `CLAUDE.md`, `/next`, `pr-reviewer` done; harness modules next |
 | M0b. Evals and verification gates | Not started |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |

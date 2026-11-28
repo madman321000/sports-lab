@@ -108,7 +108,7 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 
 ### Agent-side controls
 
-- Protected paths the agent cannot write: eval code and fixtures, the evaluation module, the holdout, git hooks, `.gitignore`, CI config, guard configuration.
+- Protected paths the agent cannot write: eval code and fixtures, the evaluation module, the holdout, git hooks, `.gitignore`, CI config, guard configuration, and agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`).
 - Reward-hacking checks on every diff: deleted tests, skip or xfail markers, loosened assertions, changed thresholds.
 - Hidden graders that run only at the merge gate.
 - Independent review on every PR: a separate reviewer agent with fresh context and read-only tools reviews the diff and runs the checks before the owner is asked to approve. The author fixes blocker and major findings and re-runs the review, up to 3 rounds. Unresolved findings are listed for the owner. The PR text records only review rounds and finding counts. For Claude Code work this is the `pr-reviewer` subagent, run by `/next`. For harness runs, the harness's publish step must run it.
