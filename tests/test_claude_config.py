@@ -6,10 +6,13 @@ These pin the workflow rules so they cannot drift silently.
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_protected  # noqa: E402
 CLAUDE_MD = ROOT / "CLAUDE.md"
 NEXT_SKILL = ROOT / ".claude" / "skills" / "next" / "SKILL.md"
 REVIEWER = ROOT / ".claude" / "agents" / "pr-reviewer.md"
@@ -60,6 +63,17 @@ class TestNextSkill(unittest.TestCase):
                        "new accounts", "github settings", "visibility", "budget"]:
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+
+    def test_stop_conditions_list_every_protected_path(self):
+        stop = NEXT_SKILL.read_text().split("## Stop conditions", 1)[1].split("\n## ", 1)[0]
+        for entry in check_protected.PROTECTED:
+            with self.subTest(entry=entry):
+                self.assertIn(f"`{entry}`", stop)
+
+    def test_rereview_after_late_commits(self):
+        text = NEXT_SKILL.read_text()
+        publish = text[text.index("## Step 7: Publish"):]
+        self.assertIn("pr-reviewer", publish, "commits after the last review must be re-reviewed")
 
     def test_review_runs_before_asking_for_approval(self):
         text = NEXT_SKILL.read_text()

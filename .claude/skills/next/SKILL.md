@@ -3,7 +3,7 @@ name: next
 description: Drive Sports Lab milestone work. Finds the current milestone, writes or follows its spec, builds one module on a branch tests-first, gets an independent review, opens a PR, and stops for the owner's /approve.
 disable-model-invocation: true
 argument-hint: "[optional note from the owner]"
-allowed-tools: Bash(git status *) Bash(git log *) Bash(git diff *) Bash(git fetch *) Bash(gh pr list *) Bash(gh pr view *) Bash(gh pr checks *) Bash(python3 -m unittest *) Bash(python3 scripts/check_readme.py) Bash(python3 scripts/guard.py *)
+allowed-tools: Bash(git status *) Bash(git log *) Bash(git diff *) Bash(git fetch *) Bash(gh pr list *) Bash(gh pr view *) Bash(gh pr checks *) Bash(python3 -m unittest *) Bash(python3 scripts/check_readme.py) Bash(python3 scripts/guard.py *) Bash(python3 scripts/check_protected.py) Bash(git ls-files *)
 ---
 
 # /next: the Sports Lab milestone loop
@@ -47,20 +47,24 @@ every file in `docs/specs/`, then run:
 ## Step 2: Find the current milestone
 
 The current milestone is the first one in PLAN.md (M0a, M0b, M1, ...) whose exit
-criteria are not all done. Do not trust status text, checkboxes, or this file's
-memory: verify each criterion by running the concrete check mapped to it in the
-milestone's spec (tests, commands, API reads). A criterion with no runnable check is
-not done. For M0a, the repo-setup parts are done and verified (protection, CI,
-approval gate); the harness modules are not.
+criteria are not all done. Do not trust status text, checkboxes, or anything written
+in this file: verify each criterion by running a concrete check.
+
+- If the milestone has a spec, run the check mapped to each criterion there.
+- If it has no spec yet, derive a check from the PLAN.md exit criterion and run it
+  read-only: the test suite, a command, `gh pr checks`, or a read-only `gh api` GET
+  (for example of branch protection). Never use a check that changes state.
+- A criterion you cannot verify with a runnable check counts as not done.
 
 Report which criteria are verified done, which are not, and how you checked.
 
 ## Step 3: Is a PR already waiting?
 
-If an open PR exists for the current milestone (branch `claude/<milestone>-*`):
-report its head SHA, its `tests`, `guards`, and `approval` states, whether it touches
-protected paths, and what the owner needs to do (label, `/approve <short-sha>`,
-merge). Then stop. Do not start new work while a milestone PR is open.
+If any open PR is waiting on the owner (any branch: `claude/*`, `agent/*`, or a
+config or docs PR), then for each one report its head SHA, its `tests`, `guards`, and
+`approval` states, whether it touches protected paths, and what the owner needs to
+do (label, `/approve <short-sha>`, merge). Then stop. Do not start new work while
+any such PR is open.
 
 ## Step 4: Spec (only if none is approved for this milestone)
 
@@ -85,17 +89,17 @@ Stop and wait for the answer.
 
 ## Step 5: Build one module
 
-After the spec is approved (set `Status: approved` with the date and commit the spec
-as the first commit of the first module's PR):
-
-1. Branch `claude/<milestone>-<module>` from an up-to-date `origin/main`.
-2. Pick the next unbuilt module in the spec's build order. One module per PR.
+1. Pick the next unbuilt module in the spec's build order. One module per PR.
+2. Branch `claude/<milestone>-<module>` from an up-to-date `origin/main`. If this is
+   the milestone's first module, set the spec to `Status: approved` with the date
+   and commit it as the branch's first commit.
 3. Write the failing test first and run it to show it fails.
 4. Implement until it passes. Keep commits small and atomic.
-5. Update `README.md` (structure and the milestone status table), the package README,
-   and the AGENTS.md Commands section in the same PR. AGENTS.md is protected, so if
-   it must change, say so in the PR and the report, because the owner must add the
-   label.
+5. Update `README.md` (structure and the milestone status table) and the package
+   README in the same PR. If new commands exist, add them to the AGENTS.md Commands
+   section in the same PR. AGENTS.md rule 4 allows that one edit, and nothing else in
+   AGENTS.md. The PR then touches a protected path, so say so in the PR and the
+   report: the owner must add the `protected-change-approved` label.
 6. Run the full local checks and keep their output:
 
        python3 -m unittest discover -s tests -v
@@ -122,8 +126,12 @@ fixed or listed.
    - Review checklist for the owner.
    - Protected paths: list them, and say the owner must add `protected-change-approved`.
    - The line: **needs owner /approve**.
-3. Wait for CI `tests` and `guards` to finish and report their states.
-4. Tell the owner the exact comment to post, `/approve <short-sha>` for the current
+3. Wait for CI `tests` and `guards` to finish and report their states. If CI fails,
+   fix it (at most 3 attempts), rerun the full local checks, and push.
+4. If any commit landed after the last review, run `pr-reviewer` again on the new
+   head and handle its findings as in step 6 before going on. The owner must never be
+   asked to approve a head that was not reviewed.
+5. Tell the owner the exact comment to post, `/approve <short-sha>` for the current
    head, and that they merge it themselves. Then stop.
 
 Never post `/approve`. Never merge, and never use `gh pr merge`, `--admin`, or `--auto`.
