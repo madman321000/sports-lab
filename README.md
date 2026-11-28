@@ -1,8 +1,18 @@
 # Sports Lab
 
-A private sports prediction platform: weekly fantasy projections, game predictions, and over/unders, with an authenticated web frontend, Sleeper league integration, and an agentic research harness that runs and evaluates modeling experiments.
+A personal sports prediction platform: weekly fantasy projections, game predictions, and over/unders, with an authenticated web frontend, Sleeper league integration, and an agentic research harness that runs and evaluates modeling experiments.
 
 This README describes **structure only**. It never contains model metrics, feature importances, or findings. Those stay in the private directory.
+
+## This repository is public
+
+Everything committed, every commit message, and every PR, issue, and comment is public and permanent. **Never commit or post:**
+
+- anything from `$SPORTS_LAB_PRIVATE_DIR`: data, trained models, the ledger, traces, model cards, training logs, methods notes, analysis notes
+- model metrics, feature importances, weights, findings, or strategy notes
+- `.env` files, API keys, tokens, passwords, or other credentials
+- database files or model and data dumps (`.pkl`, `.joblib`, `.pt`, `.onnx`, `.parquet`, `.duckdb`, `.db`, `.sqlite`)
+- files over 1 MB
 
 - `PLAN.md`: the full project plan, milestones, and exit criteria.
 - `AGENTS.md`: rules for any agent working in this repo.
