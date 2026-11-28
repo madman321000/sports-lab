@@ -33,9 +33,10 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 | `backend/` | FastAPI: auth, projections, Sleeper |
 | `frontend/` | Next.js app |
 | `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
-| `scripts/` | Repo tooling: `guard.py` (artifact and secret guard), `check_readme.py` (README drift check) |
+| `scripts/` | Repo tooling: `guard.py` (artifact and secret guard), `check_readme.py` (README drift check), `check_protected.py` (protected-paths check) |
 | `tests/` | Tests, plus tiny synthetic fixtures that are safe to commit |
 | `.githooks/` | `pre-commit` and `pre-push` hooks that call the guard |
+| `.github/workflows/` | CI (`ci.yml`: `tests`, `guards`) and the owner approval gate (`approval.yml`: `approval`) |
 
 ## How to run
 
@@ -50,6 +51,9 @@ python3 -m unittest discover -s tests -v
 
 # README drift check
 python3 scripts/check_readme.py
+
+# Protected-paths check (changed paths on stdin, PR labels as JSON)
+git diff --name-only --no-renames main...HEAD | LABELS_JSON='[]' python3 scripts/check_protected.py
 
 # Run the guard manually
 python3 scripts/guard.py --staged          # what you are about to commit
@@ -67,6 +71,7 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 - A default-deny `.gitignore` covers data, models, artifacts, runs, traces, database files, `.env*`, model cards, training logs, methods notes, `notes/`, and build output.
 - **pre-commit** runs `scripts/guard.py --staged`. It blocks paths, extensions, and filenames on the deny list, and files over 1 MB (set `SPORTS_LAB_GUARD_MAX_BYTES` to change the limit). It then scans for secrets with gitleaks if installed, or a basic regex scan otherwise.
 - **pre-push** re-runs the guard over the full content of every outgoing commit.
+- **CI** (`.github/workflows/ci.yml`) runs `tests` and `guards` on every PR and push to `main`: the guard over every new commit with a pinned, checksum-verified gitleaks, a full-tree blocked-pattern check, the README drift check, and a protected-paths check. A PR touching protected paths (`.github/`, `.githooks/`, `.claude/`, guard and check scripts, `.gitignore`, `AGENTS.md`, `CLAUDE.md`) needs the owner-only label `protected-change-approved`.
 - If something sensitive is ever committed, deleting the file does not remove it from history. See PLAN.md, "Safeguards".
 
 ## Agent workflow and review gate
@@ -76,7 +81,7 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 3. PR text contains a diff summary and pass/fail counts only.
 4. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
 
-CI, the `approval` workflow, and branch protection are not set up yet (next step).
+The `approval` status is posted by `.github/workflows/approval.yml` when the owner comments `/approve <short-sha>`. That workflow runs from `main`, never checks out PR code, and also refuses to approve protected-path changes without the label. Branch protection is not enabled yet.
 
 ## Private directory
 

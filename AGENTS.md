@@ -26,6 +26,7 @@ Only these exist. Do not assume a command exists until it is listed here.
 - Guard every file in every commit of a range: `python3 scripts/guard.py --range=A..B`
 - Guard specific files: `python3 scripts/guard.py FILE...` (`--no-secret-scan` for path rules only, `--max-bytes N` for the size limit)
 - README drift check: `python3 scripts/check_readme.py`
+- Protected-paths check: `git diff --name-only --no-renames main...HEAD | LABELS_JSON='[]' python3 scripts/check_protected.py`
 - Secret scan of history: `gitleaks git --redact .` (the guard uses gitleaks automatically when installed, otherwise a regex fallback)
 
 TODO, not built yet: install, lint, run harness, run evals.
