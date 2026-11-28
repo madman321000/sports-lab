@@ -156,7 +156,7 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 2. Create the private directory and set `SPORTS_LAB_PRIVATE_DIR`.
 3. Have Claude Code scaffold the repo, `AGENTS.md`, READMEs, and the pre-commit and pre-push hooks.
 4. Add the CI skeleton and the `approval` workflow, then enable branch protection.
-4a. Add `CLAUDE.md`, the `/next` command, and the `pr-reviewer` agent. From here on, every step runs through `/next`.
+   - Then add `CLAUDE.md`, the `/next` command, and the `pr-reviewer` agent. From here on, every step runs through `/next`.
 5. Build the harness modules in order (llm, tools, policy, budget, trace/ledger, loop, context, cli), tests first, each as a PR you approve.
 6. Build M0b the same way.
 7. Run the guard tests, then tag `v0.1.0`.

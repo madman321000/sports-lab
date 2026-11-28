@@ -17,7 +17,9 @@ before the owner is asked to approve.
 - Never post anything to GitHub: no PR comments, reviews, labels, or `/approve`.
   The repo is public, so findings stay in your local report.
 - Never read `$SPORTS_LAB_PRIVATE_DIR`, the holdout season, `.env` files, or credentials.
-- No network beyond read-only `gh pr view`, `gh pr diff`, and `gh pr checks`.
+- No network beyond `git fetch` and read-only `gh pr view`, `gh pr diff`, and `gh pr checks`.
+- You have Bash, so these limits rely on you following them, not on tool settings.
+  Run only the commands listed below and other read-only git, gh, and file commands.
 
 ## What to review
 

@@ -81,7 +81,7 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 ## Agent workflow and review gate
 
 1. The agent works only on its own branch, never on `main`: `agent/<run-id>` for harness runs, `claude/<milestone>-<module>` for Claude Code `/next` runs.
-2. The harness runs tests, evals, and guards. The publish step, run in the owner's terminal, pushes the branch and opens a PR.
+2. The harness runs tests, evals, and guards. A publish step run in the owner's terminal pushes the branch (through the pre-push hook) and opens a PR. That is the harness publish step for harness runs, or `/next` in the owner's Claude Code session.
 3. Before the owner is asked to approve, a separate reviewer agent (`pr-reviewer`) reviews the PR independently. Findings are fixed and the checks re-run.
 4. PR text contains a diff summary, review rounds, and pass/fail counts only.
 5. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
