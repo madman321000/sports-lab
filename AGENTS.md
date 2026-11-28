@@ -45,7 +45,8 @@ TODO, not built yet: install, lint, run harness, run evals.
 
 ## Working style
 
-- Milestone work is driven by the `/next` command (defined under `.claude/`). It plans a spec, waits for approval, builds on `claude/<milestone>-<module>` branches, and stops at an open PR.
+- Milestone work is driven by the `/next` command (`.claude/skills/next/SKILL.md`). It plans a spec in `docs/specs/`, waits for approval, builds on `claude/<milestone>-<module>` branches, and stops at an open PR.
+- Every PR gets an independent review before the owner is asked to approve: the `pr-reviewer` subagent (`.claude/agents/pr-reviewer.md`) for Claude Code work, or the harness's review step for harness runs. Fix blocker and major findings, rerun the checks and the review (up to 3 rounds), and list anything unresolved. Reviewers are read-only and never post to GitHub.
 
 - Write tests first. Keep commits small and atomic with clear messages, so each can be reviewed.
 - Update README.md and the package README whenever structure changes.

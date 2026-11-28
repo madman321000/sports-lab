@@ -11,6 +11,7 @@ A personal sports prediction platform (fantasy projections, game predictions, ov
 3. Build the project-agnostic harness first. Add capabilities only when a milestone needs them.
 4. Classical ML makes the predictions. The LLM plans experiments, writes code on branches, writes commentary, and explains lineup suggestions.
 5. Every milestone ends with explicit exit criteria and an updated README.
+6. Every PR is reviewed by a separate, independent reviewer agent, and its findings are fixed and re-checked, before the owner is asked to approve.
 
 ## Locked decisions
 
@@ -110,6 +111,7 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 - Protected paths the agent cannot write: eval code and fixtures, the evaluation module, the holdout, git hooks, `.gitignore`, CI config, guard configuration.
 - Reward-hacking checks on every diff: deleted tests, skip or xfail markers, loosened assertions, changed thresholds.
 - Hidden graders that run only at the merge gate.
+- Independent review on every PR: a separate reviewer agent with fresh context and read-only tools reviews the diff and runs the checks before the owner is asked to approve. The author fixes blocker and major findings and re-runs the review, up to 3 rounds. Unresolved findings are listed for the owner. The PR text records only review rounds and finding counts. For Claude Code work this is the `pr-reviewer` subagent, run by `/next`. For harness runs, the harness's publish step must run it.
 - Trust ladder: every PR needs your approval at first. Auto-merge for low-risk categories (docs or tests only) is a later, explicit setting.
 
 ## Milestones and exit criteria
@@ -117,8 +119,8 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 **M0a. Harness shell and repo setup.** Loop, tool interface and registry, policy (path and command allowlists, approval modes), budgets (steps, tokens, cost, wall time), JSONL tracing, SQLite ledger, a fake-model test double, worktree-per-session, the protected-paths manifest, READMEs with a drift check, the private directory layout, the public GitHub repo, the CI skeleton, and branch protection including the `approval` check.
 *Exit:* fake-model acceptance tests pass in CI, the smoke test passes (toy repo with a failing test: run tests and summarize), a direct push to `main` is rejected, and a PR cannot merge without checks and your approve comment.
 
-**M0b. Evals and verification gates.** Eval framework (tasks, deterministic graders, multiple trials, baseline comparison, hidden graders), reward-hacking checks, the local review bundle, the sanitized publish step, and the local guards.
-*Exit:* guard tests pass (blocked artifact, blocked model-note file, blocked protected-path edit, agent cannot push directly), a sabotaged diff is flagged, and an agent PR opens, passes checks, and merges only after your approve comment. Tag `v0.1.0`.
+**M0b. Evals and verification gates.** Eval framework (tasks, deterministic graders, multiple trials, baseline comparison, hidden graders), reward-hacking checks, the independent review step in the publish pipeline, the local review bundle, the sanitized publish step, and the local guards.
+*Exit:* guard tests pass (blocked artifact, blocked model-note file, blocked protected-path edit, agent cannot push directly), a sabotaged diff is flagged, the publish step refuses to open a PR without a completed independent review, and an agent PR opens, passes checks, and merges only after your approve comment. Tag `v0.1.0`.
 
 **M1. NFL data and evaluation.** Ingest nflverse schedules (including game lines), weekly stats, rosters, injuries, and snap data into the private directory, with validation (no duplicate player-week keys, sane row counts). Build the walk-forward evaluation module, baselines (season-to-date average, last-N average), and a locked holdout season, all as protected paths.
 *Exit:* one command reproduces a baseline error table by position and stat, and a leakage test proves week-W features use only pre-W data.
@@ -154,9 +156,22 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 2. Create the private directory and set `SPORTS_LAB_PRIVATE_DIR`.
 3. Have Claude Code scaffold the repo, `AGENTS.md`, READMEs, and the pre-commit and pre-push hooks.
 4. Add the CI skeleton and the `approval` workflow, then enable branch protection.
+4a. Add `CLAUDE.md`, the `/next` command, and the `pr-reviewer` agent. From here on, every step runs through `/next`.
 5. Build the harness modules in order (llm, tools, policy, budget, trace/ledger, loop, context, cli), tests first, each as a PR you approve.
 6. Build M0b the same way.
 7. Run the guard tests, then tag `v0.1.0`.
+
+## How work continues
+
+The owner runs `/next` in Claude Code. Each run reads this plan, AGENTS.md, the specs in `docs/specs/`, and the PR list. It verifies which exit criteria are actually met by running their checks, then does one of three things:
+
+1. Reports an open PR waiting for the owner and stops.
+2. Writes the next milestone's spec and asks for approval.
+3. Builds one module on a branch, tests first, gets an independent review, fixes findings, opens a PR, and stops.
+
+The owner adds labels, posts `/approve <short-sha>`, and merges. Then the owner runs `/next` again. Progress is recorded only by merged PRs, specs, and passing checks, never by hand-edited status.
+
+To change direction, edit this plan through a PR. `/next` follows the plan as merged on `main`.
 
 ## Timing and open decisions
 
