@@ -7,7 +7,9 @@ Runs with the standard library:  python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -98,7 +100,9 @@ class TestGuardStaged(TempRepo):
 
     def test_rejects_secret_pattern(self):
         # Built at runtime so this test file itself contains no key-shaped string.
-        fake = "gh" + "p_" + "A" * 36
+        # Random (high-entropy) so gitleaks treats it as real; it ignores e.g. "AAAA...".
+        alphabet = string.ascii_letters + string.digits
+        fake = "gh" + "p_" + "".join(secrets.choice(alphabet) for _ in range(36))
         self.write("config.py", f"TOKEN = '{fake}'\n")
         self.stage("config.py")
         res = self.guard_staged()
