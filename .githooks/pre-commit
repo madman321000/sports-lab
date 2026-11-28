@@ -1,0 +1,4 @@
+#!/bin/sh
+# Block private material and secrets in staged files. See scripts/guard.py.
+repo_root=$(git rev-parse --show-toplevel) || exit 1
+exec python3 "$repo_root/scripts/guard.py" --staged
