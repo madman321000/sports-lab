@@ -1,0 +1,61 @@
+"""Tests for scripts/check_protected.py (the CI protected-paths check)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "check_protected.py"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import check_protected  # noqa: E402
+
+
+class TestProtectedHits(unittest.TestCase):
+    def test_protected(self):
+        for path in [".github/workflows/ci.yml", ".githooks/pre-commit", "scripts/guard.py",
+                     "scripts/check_readme.py", "scripts/check_protected.py", ".gitignore",
+                     "AGENTS.md", "CLAUDE.md", ".claude/commands/next.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(check_protected.protected_hits([path]), [path])
+
+    def test_not_protected(self):
+        for path in ["README.md", "PLAN.md", "harness/loop.py", "scripts/other.py",
+                     "docs/AGENTS.md", "github/x", ".github", "CLAUDE.md.bak", "tests/test_x.py"]:
+            with self.subTest(path=path):
+                self.assertEqual(check_protected.protected_hits([path]), [])
+
+
+class TestCli(unittest.TestCase):
+    def run_check(self, paths, labels):
+        env = dict(os.environ, LABELS_JSON=json.dumps(labels))
+        return subprocess.run([sys.executable, str(SCRIPT)], input="\n".join(paths) + "\n",
+                              text=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_fails_on_protected_without_label(self):
+        res = self.run_check(["README.md", ".github/workflows/ci.yml"], ["docs"])
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn(".github/workflows/ci.yml", res.stdout)
+        self.assertIn(check_protected.LABEL, res.stdout)
+
+    def test_passes_on_protected_with_label(self):
+        res = self.run_check([".github/workflows/ci.yml"], [check_protected.LABEL])
+        self.assertEqual(res.returncode, 0, res.stdout)
+
+    def test_passes_without_protected(self):
+        res = self.run_check(["README.md", "harness/x.py"], [])
+        self.assertEqual(res.returncode, 0, res.stdout)
+
+    def test_bad_labels_json_fails_closed(self):
+        env = dict(os.environ, LABELS_JSON="not json")
+        res = subprocess.run([sys.executable, str(SCRIPT)], input=".gitignore\n", text=True,
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(res.returncode, 1, res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
