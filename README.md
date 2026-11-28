@@ -81,7 +81,7 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 3. PR text contains a diff summary and pass/fail counts only.
 4. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
 
-The `approval` status is posted by `.github/workflows/approval.yml` when the owner comments `/approve <short-sha>`. That workflow runs from `main`, never checks out PR code, and also refuses to approve protected-path changes without the label. Branch protection is not enabled yet.
+The `approval` status is posted by `.github/workflows/approval.yml` when the owner comments `/approve <short-sha>`. That workflow runs from `main`, never checks out PR code, and also refuses to approve protected-path changes without the label. Branch protection on `main` requires a PR, the `tests`, `guards`, and `approval` checks, an up-to-date branch, and resolved conversations, with no admin bypass, force pushes, or deletions.
 
 ## Private directory
 
@@ -102,7 +102,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 
 | Milestone | Status |
 |---|---|
-| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, private repo done; CI and branch protection next |
+| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection done; harness modules next |
 | M0b. Evals and verification gates | Not started |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
