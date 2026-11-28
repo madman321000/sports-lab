@@ -1,0 +1,158 @@
+# Sports Lab — Project Plan
+
+Working name. Status: v1, ready to start M0a.
+
+A private sports prediction platform (fantasy projections, game predictions, over/unders) with an authenticated frontend, Sleeper league integration, and an agentic research harness that runs and evaluates modeling experiments.
+
+## Principles
+
+1. The agent proposes, the harness verifies, and the owner approves.
+2. Private material (data, trained models, ledger, traces, model notes) lives outside the repo and is never pushed.
+3. Build the project-agnostic harness first. Add capabilities only when a milestone needs them.
+4. Classical ML makes the predictions. The LLM plans experiments, writes code on branches, writes commentary, and explains lineup suggestions.
+5. Every milestone ends with explicit exit criteria and an updated README.
+
+## Locked decisions
+
+- **Scope:** NFL first, with weekly fantasy projections as the first deliverable. Then game predictions, props, and NBA.
+- **Stack:** Python (Polars, DuckDB, LightGBM, scikit-learn), FastAPI, Postgres for app state, Next.js with TypeScript, Docker Compose locally.
+- **Auth:** own implementation in FastAPI (argon2, server-side sessions in an httpOnly cookie, login rate limiting, origin check, signup toggle). A hosted provider remains a future option.
+- **Agent autonomy:** the agent writes code from the start, always on a branch in its own worktree, never on `main`.
+- **Review:** private GitHub repo, PRs only, branch protection on `main`, merge gated by passing checks plus an approve comment from the owner.
+
+## Repo layout
+
+    harness/     agent loop, tools, policy, budget, trace, ledger, eval framework
+    backend/     FastAPI: auth, projections, Sleeper
+    frontend/    Next.js
+    research/    fixed eval code (protected) + experiments/ (agent-editable)
+    tests/       includes tiny synthetic fixtures safe to commit
+    README.md    for humans: structure only, never findings
+    AGENTS.md    rules for agents
+    PLAN.md      this file
+
+## Private directory
+
+Located at `$SPORTS_LAB_PRIVATE_DIR` (for example `~/sports-lab-private/`), outside the repo:
+
+    data/                     raw and derived data
+    models/<model_id>/        artifact, MODEL_CARD.md, importances
+    traces/                   JSONL run traces
+    ledger.db                 run ledger
+    notes/
+      TRAINING_LOG.md         chronological record of every experiment
+      METHODS.md              catalog of training methods tried and outcomes
+      analysis/<run-id>.md    agent commentary per run
+
+Back this directory up separately and encrypted. It is not in git, so a disk failure would otherwise lose everything.
+
+**Model cards** are generated programmatically for every trained model: id, target, data window, features, training method and hyperparameters, walk-forward metrics with confidence intervals versus baselines, and a weights section (coefficients for linear models; gain importance plus SHAP summaries for tree models; summary statistics for neural nets).
+
+**Integrity rule:** the harness generates facts (numbers, configs, importances) from the ledger and the artifact. The agent writes only commentary, in `analysis/`. The agent reads `METHODS.md` at session start so it does not repeat failed methods.
+
+## Safeguards
+
+### Keeping private material out of git
+
+1. Private storage outside the repo.
+2. Default-deny `.gitignore`: `data/`, `models/`, `artifacts/`, `runs/`, `traces/`, database files, `MODEL_CARD*`, `TRAINING_LOG*`, `METHODS*`, `notes/`.
+3. Pre-commit hook blocking by path, extension (`.pkl`, `.joblib`, `.pt`, `.onnx`, `.parquet`, `.duckdb`, `.db`, `.sqlite`, model dumps), and size, plus a secret scan of the staged diff.
+4. Pre-push hook rescanning the full content of outgoing commits.
+5. The same scans as required CI checks.
+6. Guard tests that stage dummy artifacts and model-note files and expect rejection.
+
+If something sensitive is ever committed, deleting the file does not remove it from history. Rewrite history before pushing. If it was pushed, treat it as leaked: rotate secrets and purge history.
+
+### Review and merge gate (GitHub)
+
+GitHub does not let an author approve their own PR, so the formal required-review rule is not used. The gate is required checks plus an approve comment.
+
+**Branch protection on `main`:**
+- Require a pull request before merging.
+- Require status checks: `tests`, `guards` (artifact and secret scan, protected-path check, README drift check), and `approval`.
+- Require the branch to be up to date.
+- Block force pushes and deletions.
+- Apply rules to administrators (no bypass).
+- Use merge commits or rebase-and-merge, not squash, so per-commit history is preserved.
+
+**The `approval` check:**
+- A workflow triggered by `issue_comment` (and `pull_request`). Workflows triggered by `issue_comment` run from the default branch's definition, so a PR cannot alter this check.
+- You comment `/approve <short-sha>` on the PR. The workflow verifies that the comment author's login is exactly the owner's login (not just a role), and that the SHA matches the PR's current head. It then posts a commit status named `approval` with state success on that head SHA.
+- Any new push changes the head SHA, so the status is absent and merging is blocked until you approve again.
+- The workflow must never check out or execute PR code. Give it minimal permissions (write commit statuses, read pull requests).
+- Comments from any other account, including the agent identity, are ignored.
+- Verify the exact behavior against current GitHub docs when implementing.
+
+**Agent identity:**
+- A separate machine account or GitHub App with a fine-grained token scoped to this one repo: contents and pull-request write only. No admin, and no workflows permission (as far as I know, GitHub rejects pushes that change workflow files without it; verify when setting up).
+- The agent never uses your credentials. If it could, it could post the approve comment.
+- The agent never holds the token. The harness's publish step, outside the agent's tool surface, runs the local scans, pushes the `agent/<run-id>` branch, and opens the PR. The token is redacted from traces.
+
+**PR text is sanitized.** Descriptions and comments contain a diff summary and test and eval pass/fail counts only. Never model metrics, importances, or findings. Anything posted to GitHub is stored there, so it gets the same discipline as code. Detailed results stay in the local review bundle.
+
+**CI limits.** CI cannot see private data, so it runs tests against small synthetic fixtures. Live evals that call the model API run locally, and only their pass/fail summary goes in the PR.
+
+**Residual risk.** The `tests` and `guards` workflows are defined in the PR branch, so any diff touching `.github/` or guard configuration needs careful manual review. Withholding the workflows permission from the agent identity is the main mitigation. An organization-level required-workflows feature could close the gap later.
+
+### Agent-side controls
+
+- Protected paths the agent cannot write: eval code and fixtures, the evaluation module, the holdout, git hooks, `.gitignore`, CI config, guard configuration.
+- Reward-hacking checks on every diff: deleted tests, skip or xfail markers, loosened assertions, changed thresholds.
+- Hidden graders that run only at the merge gate.
+- Trust ladder: every PR needs your approval at first. Auto-merge for low-risk categories (docs or tests only) is a later, explicit setting.
+
+## Milestones and exit criteria
+
+**M0a. Harness shell and repo setup.** Loop, tool interface and registry, policy (path and command allowlists, approval modes), budgets (steps, tokens, cost, wall time), JSONL tracing, SQLite ledger, a fake-model test double, worktree-per-session, the protected-paths manifest, READMEs with a drift check, the private directory layout, the private GitHub repo, the CI skeleton, and branch protection including the `approval` check.
+*Exit:* fake-model acceptance tests pass in CI, the smoke test passes (toy repo with a failing test: run tests and summarize), a direct push to `main` is rejected, and a PR cannot merge without checks and your approve comment.
+
+**M0b. Evals and verification gates.** Eval framework (tasks, deterministic graders, multiple trials, baseline comparison, hidden graders), reward-hacking checks, the local review bundle, the sanitized publish step, and the local guards.
+*Exit:* guard tests pass (blocked artifact, blocked model-note file, blocked protected-path edit, agent cannot push directly), a sabotaged diff is flagged, and an agent PR opens, passes checks, and merges only after your approve comment. Tag `v0.1.0`.
+
+**M1. NFL data and evaluation.** Ingest nflverse schedules (including game lines), weekly stats, rosters, injuries, and snap data into the private directory, with validation (no duplicate player-week keys, sane row counts). Build the walk-forward evaluation module, baselines (season-to-date average, last-N average), and a locked holdout season, all as protected paths.
+*Exit:* one command reproduces a baseline error table by position and stat, and a leakage test proves week-W features use only pre-W data.
+
+**M2. First model and projections API.** LightGBM with usage, opponent, home/away, rolling windows, and market lines as features. Private model registry, projections endpoint, automatic model cards, and `METHODS.md` maintenance.
+*Exit:* the model beats baselines with confidence intervals (or the shortfall is documented), a complete model card appears in the private directory, and `git status` is clean.
+
+**M3. Auth and frontend.** Postgres via Compose, login and logout, `user_id` ownership on every user-owned row, Next.js login page and projections table, and a proxy rewrite so the browser talks to one origin.
+*Exit:* projections are visible only when logged in, and the auth tests pass.
+
+**M4. Sleeper.** Link by username, import leagues, rosters, and scoring settings, recompute projections per league, and add a deterministic start/sit and waiver optimizer with LLM explanations. Read-only.
+*Exit:* one of your real leagues gets explained suggestions under at least two scoring formats.
+
+**M5. Research agent.** Admin-only CLI. The agent picks from registered feature, model, and window menus and writes experiment code in `experiments/` on branches. The harness appends facts to `TRAINING_LOG.md` and `METHODS.md`. Only you promote a model.
+*Exit:* a screening sweep on 1-2 seasons finishes within budget, produces a report with confidence intervals, and every code change arrives as a reviewed PR.
+
+**M6. Games, then props.** Win probability and spread/total models benchmarked against market lines (log loss, Brier score, calibration). Props compared to baselines first. Decide whether paid historical prop data is worth buying.
+
+**M7. NBA.** New data adapter and feature menu under the same evaluation contract, after checking the data source's terms.
+
+**M8. Deploy.** Tailscale or Cloudflare Access first, Alembic migrations, `COOKIE_SECURE=true`, backups, scheduled ingest. Before any other users: email verification, password reset, Redis rate limiting, a data-licensing check, and per-user cost budgets.
+
+## Evaluation contract (from M1)
+
+- Walk-forward validation by week only. No random splits.
+- Every model must beat the baselines, and every comparison reports confidence intervals.
+- Fast experiments use 1-2 seasons. Apparent winners are confirmed on longer history, since 17 games per team per season is noisy.
+- The final holdout season is untouched until the last confirmation run.
+
+## First steps, in order
+
+1. Create the private GitHub repo and the agent machine identity with its scoped token.
+2. Create the private directory and set `SPORTS_LAB_PRIVATE_DIR`.
+3. Have Claude Code scaffold the repo, `AGENTS.md`, READMEs, and the pre-commit and pre-push hooks.
+4. Add the CI skeleton and the `approval` workflow, then enable branch protection.
+5. Build the harness modules in order (llm, tools, policy, budget, trace/ledger, loop, context, cli), tests first, each as a PR you approve.
+6. Build M0b the same way.
+7. Run the guard tests, then tag `v0.1.0`.
+
+## Timing and open decisions
+
+The NFL regular season ends in early January, so M1 through M4 will likely land after this year's fantasy playoffs. Treat the rest of this season as live backtesting data and aim to be ready for next season.
+
+Open, none blocking M0 through M2:
+- Whether to buy historical prop data.
+- Whether NBA data sources are acceptable for a multi-user product.
+- One model per position versus a shared model.
+- When to allow auto-merge for low-risk changes.

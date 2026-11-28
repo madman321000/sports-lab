@@ -1,0 +1,99 @@
+# Sports Lab
+
+A private sports prediction platform: weekly fantasy projections, game predictions, and over/unders, with an authenticated web frontend, Sleeper league integration, and an agentic research harness that runs and evaluates modeling experiments.
+
+This README describes **structure only**. It never contains model metrics, feature importances, or findings. Those stay in the private directory.
+
+- `PLAN.md`: the full project plan, milestones, and exit criteria.
+- `AGENTS.md`: rules for any agent working in this repo.
+
+## Architecture overview
+
+- **Predictions** come from classical ML (Polars, DuckDB, LightGBM, scikit-learn).
+- **The research harness** is an LLM agent loop that plans experiments, writes code on branches, and writes commentary. Every result is verified by the harness, and the owner approves every merge.
+- **The backend** is FastAPI with its own auth, a projections API, and the Sleeper integration. App state lives in Postgres.
+- **The frontend** is Next.js with TypeScript, served behind a proxy so the browser talks to one origin.
+- **Local dev** runs on Docker Compose.
+
+## Repo layout
+
+| Path | Purpose |
+|---|---|
+| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework |
+| `backend/` | FastAPI: auth, projections, Sleeper |
+| `frontend/` | Next.js app |
+| `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
+| `scripts/` | Repo tooling: `guard.py` (artifact and secret guard), `check_readme.py` (README drift check) |
+| `tests/` | Tests, plus tiny synthetic fixtures that are safe to commit |
+| `.githooks/` | `pre-commit` and `pre-push` hooks that call the guard |
+
+## How to run
+
+Most components are not built yet. Placeholders are marked TODO.
+
+```sh
+# One-time, per clone: enable the repo's git hooks
+git config core.hooksPath .githooks
+
+# Guard and README tests (standard library only)
+python3 -m unittest discover -s tests -v
+
+# README drift check
+python3 scripts/check_readme.py
+
+# Run the guard manually
+python3 scripts/guard.py --staged          # what you are about to commit
+python3 scripts/guard.py --range A..B      # every file in every commit of a range
+```
+
+- Install dependencies: TODO
+- Run the backend: TODO
+- Run the frontend: TODO
+- Run the harness: TODO
+- Run evals: TODO
+
+## Safeguards
+
+- A default-deny `.gitignore` covers data, models, artifacts, runs, traces, database files, `.env*`, model cards, training logs, methods notes, `notes/`, and build output.
+- **pre-commit** runs `scripts/guard.py --staged`. It blocks paths, extensions, and filenames on the deny list, and files over 1 MB (set `SPORTS_LAB_GUARD_MAX_BYTES` to change the limit). It then scans for secrets with gitleaks if installed, or a basic regex scan otherwise.
+- **pre-push** re-runs the guard over the full content of every outgoing commit.
+- If something sensitive is ever committed, deleting the file does not remove it from history. See PLAN.md, "Safeguards".
+
+## Agent workflow and review gate
+
+1. The agent works only on its own branch, `agent/<run-id>`, in its own worktree. It never works on `main`.
+2. The harness runs tests, evals, and guards. The harness's publish step, not the agent, pushes the branch and opens a PR.
+3. PR text contains a diff summary and pass/fail counts only.
+4. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
+
+CI, the `approval` workflow, and branch protection are not set up yet (next step).
+
+## Private directory
+
+Private material lives outside the repo, at the path in the environment variable `SPORTS_LAB_PRIVATE_DIR` (for example `~/sports-lab-private/`):
+
+    data/                     raw and derived data
+    models/<model_id>/        artifacts and model cards
+    traces/                   run traces
+    ledger.db                 run ledger
+    notes/
+      TRAINING_LOG.md
+      METHODS.md
+      analysis/<run-id>.md
+
+Never copy anything from this directory into the repo. Back it up separately, encrypted.
+
+## Milestone status
+
+| Milestone | Status |
+|---|---|
+| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, private repo done; CI and branch protection next |
+| M0b. Evals and verification gates | Not started |
+| M1. NFL data and evaluation | Not started |
+| M2. First model and projections API | Not started |
+| M3. Auth and frontend | Not started |
+| M4. Sleeper | Not started |
+| M5. Research agent | Not started |
+| M6. Games, then props | Not started |
+| M7. NBA | Not started |
+| M8. Deploy | Not started |
