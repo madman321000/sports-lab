@@ -1,0 +1,66 @@
+# Sports Lab default-deny ignore rules. See PLAN.md "Safeguards".
+# Private material lives in $SPORTS_LAB_PRIVATE_DIR, outside this repo.
+# Guards in scripts/guard.py enforce the same rules at commit and push time.
+
+# --- Private material: data, models, runs, traces ---
+data/
+models/
+artifacts/
+runs/
+traces/
+notes/
+
+# --- Model notes and logs (any location) ---
+MODEL_CARD*
+TRAINING_LOG*
+METHODS*
+
+# --- Database and model/data files ---
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.pkl
+*.pickle
+*.joblib
+*.pt
+*.pth
+*.onnx
+*.h5
+*.ckpt
+*.safetensors
+
+# --- Secrets and environment ---
+.env
+.env.*
+*.pem
+*.key
+
+# --- Python build output ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Node / Next.js build output ---
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+
+# --- OS / editor ---
+.DS_Store
