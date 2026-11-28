@@ -63,7 +63,8 @@ class TestParseApprove(unittest.TestCase):
                      "/approve\n0123456", "/approve 0123456 now", "/approve 0123456.",
                      "/APPROVE 0123456", "lgtm /approve 0123456", "/approve", "", "   ",
                      None, "/approve 0123456\n/approve 0123456",
-                     "/approve 0123456\nlooks good"]:
+                     "/approve 0123456\nlooks good", "\xa0/approve 0123456",
+                     "/approve 0123456\u2003", "\ufeff/approve 0123456"]:
             with self.subTest(body=body):
                 self.assertIsNone(approval.parse_approve(body))
 

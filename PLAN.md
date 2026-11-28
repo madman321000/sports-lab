@@ -80,7 +80,7 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 
 **The `approval` check:**
 - A workflow triggered by `issue_comment` (type `created` only). Workflows triggered by `issue_comment` run from the default branch's definition, so a PR cannot alter this check.
-- You comment `/approve <short-sha>` on the PR. The workflow verifies that the body, ignoring leading and trailing whitespace, matches `^/approve [0-9a-f]{7,40}$`, that the comment author's login is exactly the owner's login and their association is `OWNER`, and that the SHA is a prefix of the PR's current head. It then posts a commit status named `approval` with state success on that head SHA.
+- You comment `/approve <short-sha>` on the PR. The workflow verifies that the body, ignoring leading and trailing spaces, tabs, and newlines, matches `^/approve [0-9a-f]{7,40}$`, that the comment author's login is exactly the owner's login and their association is `OWNER`, and that the SHA is a prefix of the PR's current head. It then posts a commit status named `approval` with state success on that head SHA.
 - Any new push changes the head SHA, so the status is absent and merging is blocked until you approve again.
 - The workflow must never check out or execute PR code, and never interpolates comment or PR data into shell. Give it minimal permissions (write commit statuses, read pull requests).
 - Comments from any other account are ignored silently.

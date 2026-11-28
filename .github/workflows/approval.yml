@@ -60,9 +60,9 @@ jobs:
 
 
           def parse_approve(body):
-              """Return the short SHA if body, ignoring leading and trailing whitespace, is
-              exactly '/approve <7-40 lowercase hex>'. Anything else returns None."""
-              m = APPROVE_RE.fullmatch(body.strip()) if isinstance(body, str) else None
+              """Return the short SHA if body, ignoring leading and trailing spaces, tabs,
+              and newlines, is exactly '/approve <7-40 lowercase hex>'. Else None."""
+              m = APPROVE_RE.fullmatch(body.strip(" \t\r\n")) if isinstance(body, str) else None
               return m.group(1) if m else None
 
 
