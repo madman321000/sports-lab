@@ -18,20 +18,33 @@ Private material lives in `$SPORTS_LAB_PRIVATE_DIR`, outside this repo.
 
 ## Commands
 
-TODO: fill in as they are created (install, run tests, lint, run harness, run evals). Do not assume a command exists until it is listed here.
+Only these exist. Do not assume a command exists until it is listed here.
+
+- Enable hooks (once per clone): `git config core.hooksPath .githooks`
+- Run tests: `python3 -m unittest discover -s tests -v`
+- Guard staged files: `python3 scripts/guard.py --staged`
+- Guard every file in every commit of a range: `python3 scripts/guard.py --range=A..B`
+- Guard specific files: `python3 scripts/guard.py FILE...` (`--no-secret-scan` for path rules only, `--max-bytes N` for the size limit)
+- README drift check: `python3 scripts/check_readme.py`
+- Secret scan of history: `gitleaks git --redact .` (the guard uses gitleaks automatically when installed, otherwise a regex fallback)
+
+TODO, not built yet: install, lint, run harness, run evals.
 
 ## Hard rules
 
 1. Never work on `main`. Use your assigned branch (`agent/<run-id>`) and worktree. Never merge, and never push unless the harness publish step does it.
 2. Never commit private material: data, trained models, ledger, traces, model cards, training logs, methods notes, `.env`, keys, or anything from `$SPORTS_LAB_PRIVATE_DIR`. If a task seems to require it, stop and ask.
 3. Never use `--no-verify`, edit git hooks, change `.gitignore`, or modify anything under `.github/`.
-4. Protected paths are read-only to you: eval code and fixtures, the evaluation module, the holdout, hook and guard configuration, CI config. If a task needs a change there, stop and tell the human why.
+4. Protected paths are read-only to you: eval code and fixtures, the evaluation module, the holdout, hook and guard configuration, CI config, `.claude/`, and `CLAUDE.md`. If a task needs a change there, stop and tell the human why.
 5. Never read the holdout season. Never print or log the contents of `.env` or credentials.
 6. Never weaken verification: do not delete tests, add skip or xfail markers, loosen assertions, or change thresholds to make something pass.
 7. PR descriptions, commit messages, READMEs, and comments contain structure and pass/fail counts only. No model metrics, feature importances, weights, or findings about what works.
 8. Do not use the network unless the task explicitly allows it. Respect step, token, cost, and time budgets, and stop when one is hit.
+9. This repo is public. Every file, commit message, PR, issue, and comment is public and permanent. Nothing from `$SPORTS_LAB_PRIVATE_DIR` and no findings, metrics, or strategy notes ever go in. Never use, request, or look for the owner's GitHub credentials, and never post `/approve` or merge.
 
 ## Working style
+
+- Milestone work is driven by the `/next` command (defined under `.claude/`). It plans a spec, waits for approval, builds on `claude/<milestone>-<module>` branches, and stops at an open PR.
 
 - Write tests first. Keep commits small and atomic with clear messages, so each can be reviewed.
 - Update README.md and the package README whenever structure changes.
