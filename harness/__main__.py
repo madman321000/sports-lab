@@ -13,10 +13,12 @@ a fresh worktree on branch `agent/<run-id>` (see workspace.py), with the system
 prompt from that worktree's AGENTS.md and the private notes (see context.py). It
 needs `$SPORTS_LAB_PRIVATE_DIR`. The policy reads anything, writes anything not
 protected, and runs only `python3 -m unittest`, in DENY mode (see policy.py). The
-worktree and branch are kept for review. It exits 0 when the session finishes with a
+worktree and branch are kept for review; when the system prompt cannot be built, the
+worktree is removed and the empty branch is kept. It exits 0 when the session finishes with a
 final answer, 1 when it stops on a budget limit or a model error, and 2 on a usage or
 setup error, which is reported before any worktree is made when the cause is the
-private directory or the script.
+private directory or the script. An invalid private directory makes `smoke` exit 2
+too. No holdout is configured yet; it is added to the policy when one exists (M1).
 
 No real model client exists yet; both commands use test doubles and no network.
 """
@@ -121,10 +123,14 @@ def _session(task: str, model: Any, workspace: Path, private: Path, budget: Budg
 
 def cmd_smoke(args: argparse.Namespace) -> int:
     configured = os.environ.get(PRIVATE_ENV)
-    if configured:
-        private = ensure_private_layout(configured)
-    else:
-        private = ensure_private_layout(Path(tempfile.mkdtemp(prefix="sports-lab-smoke-")))
+    try:
+        if configured:
+            private = ensure_private_layout(configured)
+        else:
+            private = ensure_private_layout(Path(tempfile.mkdtemp(prefix="sports-lab-smoke-")))
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     toy = Path(tempfile.mkdtemp(prefix="sports-lab-toy-")).resolve()
     try:
         (toy / "test_toy.py").write_text(SMOKE_TOY_TEST, encoding="utf-8")
@@ -174,8 +180,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"error: cannot build the system prompt: {exc}", file=sys.stderr)
         try:
             remove_session_worktree(args.repo, run_id)
-        except WorkspaceError:
-            pass
+        except WorkspaceError as cleanup:
+            print(f"warning: could not remove the worktree {worktree}: {cleanup}",
+                  file=sys.stderr)
+        print(f"kept branch {branch} (agent branches are never deleted by the harness)",
+              file=sys.stderr)
         return 2
     result, trace_path = _session(args.task, model, worktree, private, budget, run_id,
                                   branch, system_prompt)
