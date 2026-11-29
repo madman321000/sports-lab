@@ -313,6 +313,20 @@ class TestRunEval(EvalTestCase):
             run_eval([task], factory, budget=BUDGET, private_dir=self.private, run_id="fixed")
         self.assertEqual(ran, [1])
 
+        # A saved report alone, or a trace alone, also marks the run id as used.
+        report = run_eval([task], factory, budget=BUDGET, private_dir=self.tmp / "p2",
+                          run_id="fixed2")
+        save_report(report, self.tmp / "p3")
+        with self.assertRaises(ValueError):
+            run_eval([task], factory, budget=BUDGET, private_dir=self.tmp / "p3",
+                     run_id="fixed2")
+        (self.tmp / "p4" / "traces").mkdir(parents=True)
+        (self.tmp / "p4" / "traces" / "fixed3-t1-0.jsonl").write_text("")
+        with self.assertRaises(ValueError):
+            run_eval([task], factory, budget=BUDGET, private_dir=self.tmp / "p4",
+                     run_id="fixed3")
+        self.assertEqual(ran, [1, 1])
+
     def test_raising_grader_name_redacted_and_capped(self):
         secret = "ghp_" + "Q7w6" * 9  # built at run time, shaped like a guard pattern
 
@@ -413,6 +427,14 @@ class TestReport(EvalTestCase):
         with self.assertRaises(ValueError):
             save_report(report, REPO_ROOT / "private-in-repo")
         self.assertFalse((REPO_ROOT / "private-in-repo").exists())
+
+    def test_save_refuses_to_overwrite(self):
+        report = self._report()
+        path = save_report(report, self.private)
+        before = path.read_text()
+        with self.assertRaises(FileExistsError):
+            save_report(report, self.private)
+        self.assertEqual(path.read_text(), before)
 
     def test_save_refuses_symlinked_report(self):
         report = self._report()
