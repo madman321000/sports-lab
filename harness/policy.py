@@ -6,13 +6,13 @@ Every check returns a `Decision`. Checks run in two stages:
    - paths must be relative and resolve (following symlinks) inside the workspace;
    - writes to protected paths (the list in scripts/check_protected.py) and to `.git`
      are denied, compared case-insensitively;
-   - `.env*` files, key files, `$SPORTS_LAB_PRIVATE_DIR`, and configured holdout
-     paths can be neither read nor written;
-   - `--no-verify` (and its abbreviations), `gh`, network tools, shells, and the
-     listed command wrappers are never run, and neither are git's network and
-     config subcommands (`push`, `fetch`, `config`, ...), its options that change
-     config, directories, or executables (`-c`, `-C`, `--git-dir`, ...), or
-     `commit`, `merge`, or `am` with `-n`. None of these may be allowlisted.
+   - `.env*` files, key and credential files and directories,
+     `$SPORTS_LAB_PRIVATE_DIR`, and configured holdout paths can be neither read
+     nor written;
+   - git (and `git-*` helpers), `gh`, network tools, shells, and the listed command
+     wrappers are never run, nor is anything with `--no-verify` or its
+     abbreviations. None of these may be allowlisted. Branches, commits, and pushes
+     happen outside the agent, in the harness and its publish step.
 2. The approval mode:
    - `DENY`: allowlisted actions run; everything else is denied. Nobody is asked.
    - `ALLOWLIST`: allowlisted actions run without asking; anything else goes to the
@@ -26,19 +26,12 @@ Path allowlist entries ending in "/" allow that directory and everything under i
 other entries are `fnmatch` patterns on the resolved path relative to the workspace
 ("*" allows everything). Command allowlist entries are argv prefixes, compared
 exactly: ("python3", "-m", "unittest") allows that command with any extra arguments.
-A git prefix must name a subcommand from `SAFE_GIT_SUBCOMMANDS`, such as
-("git", "status"); a bare ("git",) is refused, since it would also allow aliases.
 
 Known limits: this is an allowlist, not a sandbox. An allowed command can still read
 or write anything the user can, or use the network (`python3 -m pip install` under a
-("python3",) prefix); path rules cover only the built-in file tools. That holds for
-git too: allowlisted subcommands that update the working tree (`switch`, `merge`,
-`stash`, `cherry-pick`, `revert`) can change any tracked file, protected paths
-included, and options such as `commit -F` can read files outside the workspace. git
-also reads the user's own config, so settings there (`gpg.program`, `diff.external`,
-`core.fsmonitor`, `core.pager`, aliases) can run other commands from any git command. Checks
-happen before the action, so a process changing symlinks in between could race them,
-and hard links are not detected.
+("python3",) prefix), and could run git or any denied program itself; path rules
+cover only the built-in file tools. Checks happen before the action, so a process
+changing symlinks in between could race them, and hard links are not detected.
 """
 
 from __future__ import annotations
@@ -63,34 +56,6 @@ NEVER_EXECUTABLES = frozenset({
     "timeout", "gtimeout", "nice", "ionice", "time", "stdbuf", "caffeinate", "script",
     "osascript", "open", "xcrun", "chroot", "watch", "parallel", "busybox",
 })
-
-# git subcommands that use the network, push, or change config. Denied wherever they
-# appear in the arguments, which over-denies (`git log push`) rather than miss one.
-NEVER_GIT_WORDS = frozenset({
-    "push", "send-pack", "fetch", "fetch-pack", "pull", "clone", "ls-remote", "remote",
-    "submodule", "config", "daemon", "http-backend", "http-fetch", "http-push",
-    "request-pull", "upload-pack", "receive-pack", "svn", "p4", "credential",
-    # These run other programs.
-    "difftool", "mergetool", "bisect", "maintenance", "filter-branch", "filter-repo",
-    "instaweb", "web--browse",
-})
-# The only git subcommands a command allowlist entry may name. Left out on purpose:
-# `grep` (-O runs a program), and `mv`, `rm`, `checkout`, `restore`, `reset`, which
-# rewrite chosen paths directly.
-SAFE_GIT_SUBCOMMANDS = frozenset({
-    "status", "diff", "log", "show", "add", "commit", "switch", "branch", "rev-parse",
-    "ls-files", "ls-tree", "cat-file", "blame", "stash", "tag", "merge", "cherry-pick",
-    "revert", "describe", "shortlog",
-})
-# git options that override config, switch repositories or directories, reach a remote,
-# or swap in other executables. Matched as `opt` or `opt=value` anywhere in argv, not
-# only before the subcommand. That blocks more than needed on purpose: `git diff -c`
-# and `git log -C` are denied too.
-NEVER_GIT_OPTIONS = ("-c", "-C", "--config-env", "--exec-path", "--git-dir", "--work-tree",
-                     "--namespace", "--super-prefix", "--upload-pack", "--receive-pack",
-                     "--remote", "--extcmd", "--tool", "--output", "--no-index")
-# git subcommands where `-n` means "skip hooks".
-_GIT_NO_VERIFY_N = frozenset({"commit", "merge", "am"})
 
 # Final path components that are never read or written: keys and credential files.
 SECRET_NAME_PATTERNS = ("id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.pem", "*.key",
@@ -170,40 +135,17 @@ def _is_protected(rel: str) -> bool:
 
 
 def _is_no_verify(arg: str) -> bool:
-    """`--no-verify` or an abbreviation git would accept for it (at least `--no-v`)."""
+    """`--no-verify` or an abbreviation of it (at least `--no-v`)."""
     name = arg.split("=", 1)[0]
     return len(name) >= len("--no-v") and "--no-verify".startswith(name)
 
 
-def _is_open_in_pager(arg: str) -> bool:
-    """`--open-files-in-pager` or an abbreviation of it (at least `--open`)."""
-    name = arg.split("=", 1)[0]
-    return len(name) >= len("--open") and "--open-files-in-pager".startswith(name)
-
-
 def _never_command(argv: list[str]) -> str | None:
     exe = os.path.basename(argv[0]).casefold()
-    if exe in NEVER_EXECUTABLES:
+    if exe in NEVER_EXECUTABLES or exe == "git" or exe.startswith("git-"):
         return f"{exe!r} is never allowed"
     if any(_is_no_verify(a) for a in argv[1:]):
         return "--no-verify is never allowed"
-    if exe == "git":
-        args = argv[1:]
-        for a in args:
-            if a in NEVER_GIT_WORDS:
-                return f"git {a} is never allowed"
-            if a.split("=", 1)[0] in NEVER_GIT_OPTIONS or "hookspath" in a.casefold():
-                return f"git option {a.split('=', 1)[0]!r} is never allowed"
-        if _GIT_NO_VERIFY_N & set(args) and any(
-                a.startswith("-") and not a.startswith("--") and "n" in a[1:] for a in args):
-            return "git -n (skip hooks) is never allowed"
-        if any(_is_open_in_pager(a) for a in args) or ("grep" in args and any(
-                a.startswith("-") and not a.startswith("--") and "O" in a[1:] for a in args)):
-            return "git grep --open-files-in-pager is never allowed"
-        if "rebase" in args and any(
-                a.startswith("--exec") or (a.startswith("-") and not a.startswith("--")
-                                           and "x" in a[1:]) for a in args):
-            return "git rebase --exec is never allowed"
     return None
 
 
@@ -244,10 +186,6 @@ class Policy:
                 raise TypeError(f"command prefix must contain non-empty strings: {prefix!r}")
             if (why := _never_command(list(prefix))) is not None:
                 raise ValueError(f"cannot allowlist {prefix!r}: {why}")
-            if (os.path.basename(prefix[0]).casefold() == "git"
-                    and (len(prefix) < 2 or prefix[1] not in SAFE_GIT_SUBCOMMANDS)):
-                raise ValueError(f"cannot allowlist {prefix!r}: a git prefix must name one "
-                                 f"of {sorted(SAFE_GIT_SUBCOMMANDS)}")
             prefixes.append(prefix)
         self.command_allow = tuple(prefixes)
 
