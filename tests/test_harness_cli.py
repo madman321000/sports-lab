@@ -94,6 +94,7 @@ class TestSmoke(TmpCase):
         self.assertEqual(rows, [("done", "final_answer")])
 
     def test_smoke_falls_back_to_temp_private_dir(self):
+        before = git(REPO_ROOT, "status", "--porcelain", "--ignored")
         proc = self.run_smoke(env_without_private())
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         lines = [l for l in proc.stdout.splitlines() if l.startswith("private dir: ")]
@@ -103,8 +104,23 @@ class TestSmoke(TmpCase):
         self.assertNotIn(REPO_ROOT, private.parents)
         self.assertEqual(len(list((private / "traces").glob("*.jsonl"))), 1)
         # Nothing was written into this repo.
-        self.assertEqual(git(REPO_ROOT, "status", "--porcelain", "--ignored", "--", "traces",
-                             "ledger.db"), "")
+        self.assertEqual(git(REPO_ROOT, "status", "--porcelain", "--ignored"), before)
+
+    def test_smoke_fails_when_toy_tests_pass(self):
+        passing = "import unittest\n\n\nclass T(unittest.TestCase):\n" \
+                  "    def test_ok(self):\n        self.assertTrue(True)\n"
+        with mock.patch("harness.__main__.SMOKE_TOY_TEST", passing):
+            code, out, err = self.call_main(["smoke"], self.tmp / "private")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("unittest passed", out)
+        self.assertIn("smoke: FAIL", err)
+
+    def test_smoke_rejects_bad_private_dir(self):
+        repo = self.make_repo()
+        code, out, err = self.call_main(["smoke"], repo / "private")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("error:", err)
+        self.assertFalse((repo / "private").exists())
 
     def test_summarize_unittest_output(self):
         failing = ("exit code 1\n--- stdout ---\n\n--- stderr ---\n"
@@ -133,10 +149,12 @@ class TestRun(TmpCase):
         repo = self.make_repo()
         private = self.tmp / "private"
         script = self.write_script(self.SCRIPT)
+        before = git(repo, "status", "--porcelain", "--ignored")
         code, out, err = self.call_main(
             ["run", "--task", "Read the notes", "--fake-script", str(script),
              "--repo", str(repo), "--worktrees", str(self.tmp / "wts")], private)
         self.assertEqual(code, 0, out + err)
+        self.assertEqual(git(repo, "status", "--porcelain", "--ignored"), before)
         fields = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
         run_id = fields["run id"]
         self.assertEqual(fields["branch"], f"agent/{run_id}")
@@ -189,6 +207,23 @@ class TestRun(TmpCase):
             self.assertIn("fake script", err)
         self.assertFalse((self.tmp / "wts").exists())
         self.assertEqual(git(repo, "branch", "--list", "agent/*"), "")
+
+    def test_run_without_agents_md_removes_worktree(self):
+        repo = self.make_repo()
+        git(repo, "rm", "-q", "AGENTS.md")
+        git(repo, "commit", "-q", "-m", "no rules")
+        script = self.write_script(self.SCRIPT)
+        code, out, err = self.call_main(
+            ["run", "--task", "t", "--fake-script", str(script), "--repo", str(repo),
+             "--worktrees", str(self.tmp / "wts")], self.tmp / "private")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("system prompt", err)
+        self.assertEqual(list((self.tmp / "wts").iterdir()), [])
+        # The empty branch is kept, like every agent branch, and the message says so.
+        branches = git(repo, "branch", "--list", "agent/*").split()
+        self.assertEqual(len(branches), 1)
+        self.assertIn(f"kept branch {branches[0]}", err)
+        self.assertEqual(list((self.tmp / "private" / "traces").iterdir()), [])
 
     def test_run_requires_task_and_script(self):
         code, _, _ = self.call_main(["run", "--task", "t"], self.tmp / "private")
