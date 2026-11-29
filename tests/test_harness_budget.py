@@ -54,6 +54,11 @@ class TestLimits(unittest.TestCase):
         self.assertIsNone(t.exceeded())
         t.charge(Usage(cost_usd=0.25))
         self.assertEqual(t.exceeded(), "cost")
+        # Float drift does not slip under the limit: 0.7 + 0.1 + 0.1 + 0.1 reaches 1.0.
+        t2 = _tracker(max_cost_usd=1.0)
+        for c in (0.7, 0.1, 0.1, 0.1):
+            t2.charge(Usage(cost_usd=c))
+        self.assertEqual(t2.exceeded(), "cost")
 
     def test_wall_time_limit(self):
         clock = FakeClock(start=1000.0)
