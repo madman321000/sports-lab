@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -70,7 +71,8 @@ class FakeModel:
             raise ScriptExhausted(f"fake model script has {len(self._script)} response(s)")
         response = self._script[self._next]
         self._next += 1
-        return response
+        # A copy, so a caller that edits tool_calls or arguments cannot change the script.
+        return copy.deepcopy(response)
 
     @classmethod
     def from_json(cls, path: str | Path) -> FakeModel:
@@ -122,7 +124,8 @@ def _parse_usage(raw: Any, where: str) -> Usage:
             raise ValueError(f"{where}.{key} must be a non-negative integer")
         values[key] = v
     cost = raw.get("cost_usd", 0.0)
-    if not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost < 0:
-        raise ValueError(f"{where}.cost_usd must be a non-negative number")
+    if (not isinstance(cost, (int, float)) or isinstance(cost, bool)
+            or not math.isfinite(cost) or cost < 0):
+        raise ValueError(f"{where}.cost_usd must be a finite non-negative number")
     values["cost_usd"] = float(cost)
     return Usage(**values)
