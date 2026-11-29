@@ -155,6 +155,41 @@ def _denied(decision: PolicyDecision) -> ToolResult | None:
     return _error(f"denied by policy: {decision.reason}")
 
 
+@dataclass(frozen=True)
+class CommandOutcome:
+    returncode: int | None  # None when the command timed out and was killed
+    stdout: str
+    stderr: str
+
+
+def run_argv(argv: list[str], cwd: Path, *, timeout_s: float,
+             max_output_chars: int) -> CommandOutcome:
+    """Run an argv list (no shell) in `cwd` with a minimal environment and a timeout.
+
+    Used by `run_command` and by the eval graders, so both run commands the same way.
+    Output goes to temporary files, not pipes, so a descendant that escapes the kill
+    cannot hold the call open. A new session lets a timeout kill the whole process
+    group. Each stream is capped at half of `max_output_chars`.
+    """
+    env = {k: os.environ[k] for k in COMMAND_ENV_KEYS if k in os.environ}
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(list(argv), cwd=cwd, env=env, shell=False,
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                start_new_session=True)
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            return CommandOutcome(None, "", "")
+        half = max(1, max_output_chars // 2)
+        return CommandOutcome(proc.returncode, _read_capped(out, half),
+                              _read_capped(err, half))
+
+
 def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
                   command_timeout_s: float = DEFAULT_COMMAND_TIMEOUT_S,
                   max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS) -> list[Tool]:
@@ -218,27 +253,12 @@ def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
             return _error("run_command: argv must be a non-empty list of non-empty strings")
         if (denied := _denied(policy.check_command(list(argv)))) is not None:
             return denied
-        env = {k: os.environ[k] for k in COMMAND_ENV_KEYS if k in os.environ}
-        # No shell. Output goes to temporary files, not pipes, so a descendant that
-        # escapes the kill cannot hold the call open. A new session lets a timeout
-        # kill the whole process group.
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(list(argv), cwd=root, env=env, shell=False,
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    start_new_session=True)
-            try:
-                proc.wait(timeout=command_timeout_s)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait()
-                return _error(f"run_command: timed out after {command_timeout_s:g}s")
-            half = max(1, max_output_chars // 2)
-            stdout, stderr = _read_capped(out, half), _read_capped(err, half)
-        return (f"exit code {proc.returncode}\n"
-                f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}")
+        outcome = run_argv(list(argv), root, timeout_s=command_timeout_s,
+                           max_output_chars=max_output_chars)
+        if outcome.returncode is None:
+            return _error(f"run_command: timed out after {command_timeout_s:g}s")
+        return (f"exit code {outcome.returncode}\n"
+                f"--- stdout ---\n{outcome.stdout}\n--- stderr ---\n{outcome.stderr}")
 
     return [
         Tool("read_file", "Read a UTF-8 text file in the workspace.", {"path": str}, read_file),
