@@ -11,8 +11,9 @@ Every check returns a `Decision`. Checks run in two stages:
      nor written;
    - git (and `git-*` helpers), `gh`, network tools, shells, and the listed command
      wrappers and launchers are never run, nor is any command that names one of
-     them in any argument, nor anything with `--no-verify` or its abbreviations. None of these may be allowlisted. Branches, commits, and pushes
-     happen outside the agent, in the harness and its publish step.
+     them as its own argument, nor anything with `--no-verify` or its
+     abbreviations. None of these may be allowlisted. Branches, commits, and
+     pushes happen outside the agent, in the harness and its publish step.
 2. The approval mode:
    - `DENY`: allowlisted actions run; everything else is denied. Nobody is asked.
    - `ALLOWLIST`: allowlisted actions run without asking; anything else goes to the
@@ -30,7 +31,10 @@ exactly: ("python3", "-m", "unittest") allows that command with any extra argume
 Known limits: this is an allowlist, not a sandbox. An allowed command can still read
 or write anything the user can, or use the network (`python3 -m pip install` under a
 ("python3",) prefix), and could run git or any denied program itself; path rules
-cover only the built-in file tools. Checks happen before the action, so a process
+cover only the built-in file tools. Denied programs are matched only as whole
+arguments, so a wrapper that takes a command string (`["entr", "-s", "git push"]`) or
+an `--opt=prog` form, or a renamed copy of git, is not caught by name. Checks happen
+before the action, so a process
 changing symlinks in between could race them, and hard links are not detected.
 """
 
@@ -152,8 +156,9 @@ def _is_never_program(name: str) -> bool:
 
 def _never_command(argv: list[str]) -> str | None:
     # Every element is checked, not just argv[0], so a wrapper that is not on the list
-    # (`find -exec`, `arch`) cannot start a denied program. This over-denies plain
-    # arguments that happen to share a name, such as `python3 run.py time`.
+    # (`find -exec`, `arch`) cannot start a denied program named as its own argument.
+    # This over-denies plain arguments and paths whose last part shares a name:
+    # `python3 -m unittest -k env`, `--mode script`, `ls docs/open`.
     for arg in argv:
         if _is_never_program(name := _program_name(arg)):
             return f"{name!r} is never allowed"

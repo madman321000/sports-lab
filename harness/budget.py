@@ -82,7 +82,8 @@ class BudgetTracker:
         self._steps = 0
         self._input_tokens = 0
         self._output_tokens = 0
-        # Costs are summed with math.fsum, so float drift cannot slip under a limit.
+        # Costs are summed exactly with math.fsum, so rounding does not build up
+        # across steps (0.7 + 0.1 + 0.1 + 0.1 reaches 1.0).
         self._costs: list[float] = []
         self._cost_usd = 0.0
         self._first_hit: str | None = None
@@ -95,23 +96,25 @@ class BudgetTracker:
         self._output_tokens += usage.output_tokens
         self._costs.append(float(usage.cost_usd))
         self._cost_usd = math.fsum(self._costs)
-        self._update()
+        self._update(self._elapsed())
 
     def exceeded(self) -> str | None:
         """The first limit hit ("steps", "tokens", "cost", "wall_time"), or None."""
-        self._update()
+        self._update(self._elapsed())
         return self._first_hit
 
     def snapshot(self) -> dict[str, Any]:
         b = self.budget
+        elapsed = self._elapsed()  # one clock read, so elapsed_s and exceeded agree
+        self._update(elapsed)
         return {
             "steps": self._steps,
             "input_tokens": self._input_tokens,
             "output_tokens": self._output_tokens,
             "tokens": self._input_tokens + self._output_tokens,
             "cost_usd": self._cost_usd,
-            "elapsed_s": self._elapsed(),
-            "exceeded": self.exceeded(),
+            "elapsed_s": elapsed,
+            "exceeded": self._first_hit,
             "limits": {"max_steps": b.max_steps, "max_tokens": b.max_tokens,
                        "max_cost_usd": b.max_cost_usd, "max_wall_s": b.max_wall_s},
         }
@@ -119,7 +122,7 @@ class BudgetTracker:
     def _elapsed(self) -> float:
         return max(0.0, float(self._clock() - self._start))
 
-    def _update(self) -> None:
+    def _update(self, elapsed: float) -> None:
         if self._first_hit is not None:
             return
         b = self.budget
@@ -128,7 +131,7 @@ class BudgetTracker:
             ("tokens", b.max_tokens is not None
              and self._input_tokens + self._output_tokens >= b.max_tokens),
             ("cost", b.max_cost_usd is not None and self._cost_usd >= b.max_cost_usd),
-            ("wall_time", b.max_wall_s is not None and self._elapsed() >= b.max_wall_s),
+            ("wall_time", b.max_wall_s is not None and elapsed >= b.max_wall_s),
         )
         for name, hit in hits:
             if hit:

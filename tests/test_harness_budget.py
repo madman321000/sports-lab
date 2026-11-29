@@ -152,6 +152,23 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(t.snapshot()["steps"], 2)
         self.assertEqual(t.snapshot()["limits"]["max_steps"], 3)
 
+    def test_snapshot_reads_clock_once(self):
+        class SteppingClock:
+            def __init__(self):
+                self.now = 0.0
+
+            def __call__(self):
+                self.now += 1.0  # each read moves time forward
+                return self.now
+
+        t = BudgetTracker(Budget(None, None, None, 2.0), clock=SteppingClock())
+        snap = t.snapshot()  # start=1.0; one read at 2.0
+        self.assertEqual(snap["elapsed_s"], 1.0)
+        self.assertIsNone(snap["exceeded"])
+        snap = t.snapshot()  # one read at 3.0
+        self.assertEqual(snap["elapsed_s"], 2.0)
+        self.assertEqual(snap["exceeded"], "wall_time")
+
     def test_snapshot_reports_exceeded(self):
         t = _tracker(max_steps=1)
         t.charge(Usage())
