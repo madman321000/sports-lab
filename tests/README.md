@@ -10,6 +10,7 @@ Tests for the repo. Fixtures here must be tiny and synthetic. Never real data.
 - `test_harness_tools.py`: the harness tool registry (argument validation, error results, sorted specs) and the built-in tools (workspace confinement, policy checks, no-shell commands, timeouts, minimal environment, output caps), using a stub policy.
 - `test_harness_policy.py`: the harness policy (workspace escapes, protected and `.git` writes, case tricks, `.env` and key files, private directory, holdout, path and command allowlists, never-allowed commands, approval modes and callback failures, launchers and denied programs anywhere in argv), plus the built-in tools with a real policy.
 - `test_harness_budget.py`: the harness budget (each limit, the first limit hit, no-limit budgets, limit and usage validation, snapshots), using a fake clock.
+- `test_harness_trace_ledger.py`: the harness trace writer (JSONL events, flushing, serialization, secret redaction by pattern, key name, and environment value) and the run ledger (schema, round trip, listing, validation, redacted free text), file and directory modes, and that both refuse symlinked files and paths inside a git repository or worktree. Uses temporary directories and fake secrets built at run time.
 - `test_harness_readme.py`: the Modules section of `harness/README.md` has a bullet for every module in `harness/`.
 
 Run: `python3 -m unittest discover -s tests -v`
