@@ -19,12 +19,17 @@ kinds, sorted by path, line, and kind:
   a test), and a module or class body that rebinds or deletes a test or a class holding
   tests (`test_add = None`, `del TestMath`), or defines a later class or function with
   the same name, which hides the earlier one. Also a test that became a generator (any
-  `yield` of its own, even unreachable) or `async def`, and, in a class holding tests
-  or deriving from a `TestCase`, a `def` or assignment of a name unittest's `TestCase`
-  defines (`assertEqual`, `fail`, `run`, `__call__`, `debug`, `_callTestMethod`, ...)
-  other than `setUp`, `tearDown`, `setUpClass`, `tearDownClass`, their async forms,
-  `maxDiff`, `longMessage`, and `shortDescription`. Markers are counted per scope, so
-  existing ones are not reported again.
+  `yield` of its own, even unreachable) or `async def` (except in a class whose bases
+  name `IsolatedAsyncioTestCase`), and, in a class holding tests or deriving from a
+  `TestCase` (not one defined inside a function), a `def` or assignment of a name
+  unittest's `TestCase` defines (`assertEqual`, `fail`, `run`, `__call__`, `debug`,
+  `_callTestMethod`, `__init__` and the other dunders, `id`, `failureException`, and
+  the aliases removed in Python 3.12, so results do not depend on the version) other
+  than `setUp`, `tearDown`, `setUpClass`, `tearDownClass`, their async forms,
+  `maxDiff`, `longMessage`, and `shortDescription`; the same names assigned as
+  attributes of such a class or of a `...TestCase` from outside it
+  (`TestMath.run = ...`, `unittest.TestCase.run = ...`). Markers are counted per
+  scope, so existing ones are not reported again.
 - `weakened_assertion`, for a test function present on both sides. Only assertions a
   run can reach count: counting stops after a `return`, a `raise`, or `sys.exit`-like
   call, and after an `if`/`else`, `try`, `with`, `match` (with a catch-all case), or
@@ -64,10 +69,13 @@ a variable, a helper module, or `conftest.py` hooks is not), conditions made alw
 true through names (`>= 0.9 or True` is caught only as a line change) or flipped
 operators, exits through helpers, empty comprehensions, a threshold moved into a new name or to
 another file under a non-threshold, non-constant name, unittest machinery
-overridden in a mixin or base class that holds no tests, assertions disabled through
+overridden in a mixin or base class that holds no tests or through `setattr`, tests
+hidden by names bound through imports, `for`, `with`, or `:=`, or by an added
+decorator that is not a skip, assertions disabled through
 non-constant conditions, and test logic changed without touching assertions. Honest
-refactors can be flagged too, for example renaming a test or folding assertions into
-a loop.
+refactors can be flagged too, for example renaming a test, folding assertions into
+a loop, a `test_*` property with a setter, or one test defined in both branches of an
+`if`.
 
 Git runs as an argv list with a timeout, without the caller's `GIT_*` variables, and
 without external diff or textconv drivers. Revisions are resolved to commits first;
@@ -688,7 +696,8 @@ def _scan(tree: ast.Module) -> _Module:
                         if (isinstance(n, ast.Name) and n.id in TESTCASE_NAMES
                                 and test_class(scope)):
                             mod.markers.append((where, f"{n.id} overridden", child.lineno))
-                        elif isinstance(n, ast.Attribute) and n.attr in TESTCASE_NAMES:
+                        elif (isinstance(n, ast.Attribute) and n.attr in TESTCASE_NAMES
+                              and not _PATCHED_ATTR.match(n.attr)):  # those are above
                             owner = _dotted(n.value)
                             if test_class(owner) or _last(owner).endswith("TestCase"):
                                 mod.markers.append((where, f"{owner}.{n.attr} overridden",
