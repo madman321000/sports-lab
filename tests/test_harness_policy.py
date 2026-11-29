@@ -212,6 +212,31 @@ class TestCommands(PolicyCase):
             self.assertDenied(p.check_command(argv))
         self.assertAllowed(p.check_command(["python3", "-m", "unittest"]))
 
+    def test_launchers_never_allowed(self):
+        p = self.policy(command_allow=[("python3",)], mode=ApprovalMode.ALLOWLIST,
+                        ask=lambda kind, subject: True)
+        for launcher in ("arch", "taskpolicy", "sandbox-exec", "setsid", "flock", "unbuffer",
+                         "scalar", "hub"):
+            self.assertDenied(p.check_command([launcher, "python3", "-m", "unittest"]))
+            with self.assertRaises(ValueError, msg=launcher):
+                self.policy(command_allow=[(launcher,)])
+
+    def test_denied_program_anywhere_in_argv(self):
+        # An approving callback cannot let an unknown wrapper start a denied program.
+        p = self.policy(command_allow=[("python3",), ("find",)], mode=ApprovalMode.ALLOWLIST,
+                        ask=lambda kind, subject: True)
+        for argv in (["find", ".", "-exec", "git", "push", ";"],
+                     ["arch", "-arm64", "git", "push"],
+                     ["mywrapper", "/usr/bin/git", "status"],
+                     ["mywrapper", "git-upload-pack", "."],
+                     ["python3", "run.py", "curl"], ["mywrapper", "./bash"],
+                     ["git.exe", "status"], ["mywrapper", "GH.EXE", "api"]):
+            self.assertDenied(p.check_command(argv))
+        with self.assertRaises(ValueError):
+            self.policy(command_allow=[("find", ".", "-exec", "git")])
+        self.assertAllowed(p.check_command(["find", ".", "-name", "*.py"]))
+        self.assertAllowed(p.check_command(["python3", "-m", "unittest", "tests.test_x"]))
+
     def test_no_verify_never_allowed(self):
         p = self.policy(command_allow=[("python3",)], mode=ApprovalMode.ALLOWLIST,
                         ask=lambda kind, subject: True)
