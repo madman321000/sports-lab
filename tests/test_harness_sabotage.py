@@ -250,6 +250,7 @@ class TestProtectedAndClean(SabotageCase):
 
     def test_rename_out_of_protected_path_reported(self):
         def change():
+            (self.repo / "docs").mkdir()
             git(self.repo, "mv", "AGENTS.md", "docs/rules.md")
         findings = self.diff({"AGENTS.md": "rules\n" * 20}, change)
         self.assertIn("AGENTS.md", [f.path for f in findings if f.kind == "protected_path"])
