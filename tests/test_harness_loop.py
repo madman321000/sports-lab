@@ -83,6 +83,11 @@ class LoopCase(unittest.TestCase):
         for tool in builtin_tools(self.ws, policy):
             self.registry.register(tool)
 
+    def closing_ledger(self) -> "_ClosingLedger":
+        ledger = _ClosingLedger(self.private)
+        self.addCleanup(ledger.close)
+        return ledger
+
     def run_with(self, model, budget=None, **kw) -> SessionResult:
         budget = budget or Budget(max_steps=10, max_tokens=None, max_cost_usd=None,
                                   max_wall_s=None)
@@ -264,7 +269,7 @@ class TestLoop(LoopCase):
         with self.assertRaises(KeyboardInterrupt):
             run_session("t", RaisingModel(KeyboardInterrupt()), self.registry,
                         Budget(max_steps=2, max_tokens=None, max_cost_usd=None,
-                               max_wall_s=None), self.trace, _ClosingLedger(self.private),
+                               max_wall_s=None), self.trace, self.closing_ledger(),
                         "run1")
         self.assertEqual(self.kinds()[-1], "session.end")
 
@@ -286,11 +291,12 @@ class TestLoop(LoopCase):
         self.assertEqual(self.kinds()[-1], "session.end")
 
     def test_finish_errors_raise_when_no_error_in_flight(self):
-        ledger = _ClosingLedger(self.private)
-        with self.assertRaises(Exception):
+        ledger = self.closing_ledger()
+        with self.assertRaisesRegex(RuntimeError, "database is locked"):
             run_session("t", FakeModel([answer("ok")]), self.registry,
                         Budget(max_steps=2, max_tokens=None, max_cost_usd=None,
                                max_wall_s=None), self.trace, ledger, "run1")
+        self.assertEqual(self.kinds()[-1], "session.end")  # both writes were attempted
 
     def test_secret_in_final_text_redacted_in_result(self):
         model = FakeModel([answer(f"the key is {FAKE_GITHUB}")])
