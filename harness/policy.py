@@ -10,8 +10,8 @@ Every check returns a `Decision`. Checks run in two stages:
      `$SPORTS_LAB_PRIVATE_DIR`, and configured holdout paths can be neither read
      nor written;
    - git (and `git-*` helpers), `gh`, network tools, shells, and the listed command
-     wrappers are never run, nor is anything with `--no-verify` or its
-     abbreviations. None of these may be allowlisted. Branches, commits, and pushes
+     wrappers and launchers are never run, nor is any command that names one of
+     them in any argument, nor anything with `--no-verify` or its abbreviations. None of these may be allowlisted. Branches, commits, and pushes
      happen outside the agent, in the harness and its publish step.
 2. The approval mode:
    - `DENY`: allowlisted actions run; everything else is denied. Nobody is asked.
@@ -55,6 +55,7 @@ NEVER_EXECUTABLES = frozenset({
     "env", "xargs", "nohup", "exec", "command", "eval",
     "timeout", "gtimeout", "nice", "ionice", "time", "stdbuf", "caffeinate", "script",
     "osascript", "open", "xcrun", "chroot", "watch", "parallel", "busybox",
+    "arch", "taskpolicy", "sandbox-exec", "setsid", "flock", "unbuffer", "scalar", "hub",
 })
 
 # Final path components that are never read or written: keys and credential files.
@@ -140,10 +141,22 @@ def _is_no_verify(arg: str) -> bool:
     return len(name) >= len("--no-v") and "--no-verify".startswith(name)
 
 
+def _program_name(arg: str) -> str:
+    name = os.path.basename(arg).casefold()
+    return name[:-len(".exe")] if name.endswith(".exe") else name
+
+
+def _is_never_program(name: str) -> bool:
+    return name in NEVER_EXECUTABLES or name == "git" or name.startswith("git-")
+
+
 def _never_command(argv: list[str]) -> str | None:
-    exe = os.path.basename(argv[0]).casefold()
-    if exe in NEVER_EXECUTABLES or exe == "git" or exe.startswith("git-"):
-        return f"{exe!r} is never allowed"
+    # Every element is checked, not just argv[0], so a wrapper that is not on the list
+    # (`find -exec`, `arch`) cannot start a denied program. This over-denies plain
+    # arguments that happen to share a name, such as `python3 run.py time`.
+    for arg in argv:
+        if _is_never_program(name := _program_name(arg)):
+            return f"{name!r} is never allowed"
     if any(_is_no_verify(a) for a in argv[1:]):
         return "--no-verify is never allowed"
     return None
