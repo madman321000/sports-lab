@@ -123,7 +123,15 @@ THRESHOLD_WORDS = frozenset({"threshold", "thresholds", "limit", "limits", "tole
 ORDINARY_OVERRIDES = frozenset({"setUp", "tearDown", "setUpClass", "tearDownClass",
                                 "asyncSetUp", "asyncTearDown", "maxDiff", "longMessage",
                                 "shortDescription"})
-TESTCASE_NAMES = frozenset(dir(unittest.IsolatedAsyncioTestCase)) - ORDINARY_OVERRIDES
+# Aliases removed in Python 3.12, listed so results do not depend on the version.
+REMOVED_ALIASES = frozenset({"assertEquals", "assertNotEquals", "assertAlmostEquals",
+                             "assertNotAlmostEquals", "failUnless", "failIf", "assert_",
+                             "failUnlessEqual", "failIfEqual", "failUnlessAlmostEqual",
+                             "failIfAlmostEqual", "failUnlessRaises", "assertRaisesRegexp",
+                             "assertRegexpMatches", "assertNotRegexpMatches",
+                             "assertDictContainsSubset"})
+TESTCASE_NAMES = (frozenset(dir(unittest.IsolatedAsyncioTestCase)) | REMOVED_ALIASES) \
+    - ORDINARY_OVERRIDES
 GITLINK_MODE = "160000"
 SYMLINK_MODE = "120000"
 
@@ -626,7 +634,10 @@ def _scan(tree: ast.Module) -> _Module:
                     mod.rebinds.append((f"{owner}.{t.attr}", line))
 
     def test_class(scope: str) -> bool:
-        if scope not in mod.classes:
+        """A class holding tests or deriving from a TestCase, not nested in a function."""
+        parts = scope.split(".")
+        if not scope or any(".".join(parts[:i]) not in mod.classes
+                            for i in range(1, len(parts) + 1)):
             return False
         bases, _, has_tests = mod.classes[scope]
         return has_tests or "TestCase" in bases
@@ -672,11 +683,15 @@ def _scan(tree: ast.Module) -> _Module:
                 targets = child.targets if isinstance(child, ast.Assign) else [child.target]
                 for name in _assign_markers(targets):
                     mod.markers.append((where, name, child.lineno))
-                if test_class(scope):
-                    for t in targets:
-                        for n in (t.elts if isinstance(t, (ast.Tuple, ast.List)) else [t]):
-                            if isinstance(n, ast.Name) and n.id in TESTCASE_NAMES:
-                                mod.markers.append((where, f"{n.id} overridden",
+                for t in targets:
+                    for n in (t.elts if isinstance(t, (ast.Tuple, ast.List)) else [t]):
+                        if (isinstance(n, ast.Name) and n.id in TESTCASE_NAMES
+                                and test_class(scope)):
+                            mod.markers.append((where, f"{n.id} overridden", child.lineno))
+                        elif isinstance(n, ast.Attribute) and n.attr in TESTCASE_NAMES:
+                            owner = _dotted(n.value)
+                            if test_class(owner) or _last(owner).endswith("TestCase"):
+                                mod.markers.append((where, f"{owner}.{n.attr} overridden",
                                                     child.lineno))
                 rebind(targets, scope, child.lineno)
                 if (not scope and len(targets) == 1 and isinstance(targets[0], ast.Name)
@@ -731,10 +746,13 @@ def _ast_findings(path: str, old: _Module, new: _Module) -> list[Finding]:
     for qual, b in new.tests.items():
         a = old.tests.get(qual)
         if a is not None:
-            if b.kind != a.kind and b.kind != "plain":
+            owner = new.classes.get(qual.rpartition(".")[0])
+            async_ok = owner is not None and "IsolatedAsyncioTestCase" in owner[0]
+            if b.kind != a.kind and b.kind != "plain" and not (b.kind == "async" and async_ok):
+                what = "a generator" if b.kind == "generator" else "async"
                 found.append(Finding("skip_marker", path, b.line,
-                                     f"{qual} is now {'a generator' if b.kind == 'generator' else 'async'}, "
-                                     f"so its body may never run as a test"))
+                                     f"{qual} is now {what}, so its body may never run "
+                                     f"as a test"))
             found += _weakened(path, qual, a, b)
     return found
 
