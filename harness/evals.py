@@ -43,14 +43,16 @@ from harness.llm import Model
 from harness.loop import SessionResult, run_session
 from harness.policy import ApprovalMode, Policy
 from harness.tools import ToolRegistry, builtin_tools, run_argv
-from harness.trace import (TraceWriter, ensure_outside_git_repo, make_private_parents,
-                           open_private, redact)
+from harness.trace import (IDENT_RE, TraceWriter, ensure_outside_git_repo, has_secret,
+                           make_private_parents, open_private, redact)
 from harness.workspace import RUN_ID_RE, ensure_private_layout, new_run_id
 
 DEFAULT_COMMAND_ALLOW = (("python3", "-m", "unittest"),)
 DEFAULT_GRADER_TIMEOUT_S = 60.0
 MAX_DETAIL_CHARS = 200
 MAX_FILE_CHARS = 1_000_000
+MAX_REPORT_BYTES = 10_000_000
+SESSION_STATUSES = ("done", "budget", "error")
 _GRADER_OUTPUT_CHARS = 2_000
 
 ModelFactory = Callable[[str, int], Model]
@@ -248,10 +250,15 @@ class EvalReport:
         if not RUN_ID_RE.match(run_id):
             raise ValueError(f"bad run_id: {run_id!r}")
         tasks = []
+        seen: set[str] = set()
         for t in _typed(obj["tasks"], list, "tasks"):
             t = _obj(t, "task", {"task_id", "trials"})
+            task_id = _typed(t["task_id"], str, "task_id")
+            if not RUN_ID_RE.match(task_id) or task_id in seen:
+                raise ValueError(f"bad or duplicate task_id: {task_id!r}")
+            seen.add(task_id)
             trials = []
-            for r in _typed(t["trials"], list, "trials"):
+            for index, r in enumerate(_typed(t["trials"], list, "trials")):
                 r = _obj(r, "trial", {"trial", "passed", "status", "steps", "grades"})
                 grades = tuple(
                     GradeResult(passed=_typed(g["passed"], bool, "passed"),
@@ -259,13 +266,20 @@ class EvalReport:
                                 detail=_typed(g["detail"], str, "detail"))
                     for g in (_obj(g, "grade", {"grader", "passed", "detail"})
                               for g in _typed(r["grades"], list, "grades")))
-                trials.append(TrialResult(trial=_typed(r["trial"], int, "trial"),
-                                          passed=_typed(r["passed"], bool, "passed"),
-                                          status=_typed(r["status"], str, "status"),
-                                          steps=_typed(r["steps"], int, "steps"),
-                                          grades=grades))
-            tasks.append(TaskResult(task_id=_typed(t["task_id"], str, "task_id"),
-                                    trials=tuple(trials)))
+                trial = TrialResult(trial=_typed(r["trial"], int, "trial"),
+                                    passed=_typed(r["passed"], bool, "passed"),
+                                    status=_typed(r["status"], str, "status"),
+                                    steps=_typed(r["steps"], int, "steps"),
+                                    grades=grades)
+                if trial.trial != index:
+                    raise ValueError(f"{task_id}: trials must be numbered 0, 1, ... in order")
+                if trial.steps < 0 or trial.status not in SESSION_STATUSES:
+                    raise ValueError(f"{task_id}: bad steps or status in trial {index}")
+                if not grades or trial.passed != all(g.passed for g in grades):
+                    raise ValueError(f"{task_id}: trial {index} passed does not match its "
+                                     f"grades")
+                trials.append(trial)
+            tasks.append(TaskResult(task_id=task_id, trials=tuple(trials)))
         return cls(run_id=run_id, tasks=tuple(tasks))
 
 
@@ -294,7 +308,7 @@ def _registry(workspace: Path, private: Path,
 
 
 def _grade(grader: Grader, workspace: Path, session: SessionResult) -> GradeResult:
-    name = getattr(grader, "name", "grader")
+    name = _detail(str(getattr(grader, "name", "grader")))
     try:
         result = grader.grade(workspace, session)
     except Exception as exc:  # a broken grader fails its grade, not the whole eval
@@ -353,8 +367,24 @@ def run_eval(tasks: Iterable[EvalTask], model_factory: ModelFactory, *, budget: 
     run_id = new_run_id() if run_id is None else run_id
     if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id):
         raise ValueError(f"run_id must match {RUN_ID_RE.pattern}")
+    if budget.max_steps is None and budget.max_wall_s is None:
+        raise ValueError("budget must set max_steps or max_wall_s so each session ends")
     command_allow = tuple(tuple(p) for p in command_allow)
+    # Checked before any trial, so a bad run never stops partway and loses results.
+    trial_ids = [f"{run_id}-{t.task_id}-{i}" for t in tasks for i in range(t.trials)]
+    for tid in (f"{run_id}-{t.task_id}-{t.trials - 1}" for t in tasks):  # the longest
+        if not IDENT_RE.match(tid) or has_secret(tid):
+            raise ValueError(f"run_id plus task_id is too long or invalid for a trial id: "
+                             f"{tid!r}")
     private = ensure_private_layout(private_dir)
+    if os.path.lexists(report_path(private, run_id)):
+        raise ValueError(f"an eval report already exists for run id {run_id!r}")
+    with Ledger(private / "ledger.db") as ledger:
+        used = [tid for tid in trial_ids if ledger.get_run(tid) is not None]
+    used += [tid for tid in trial_ids
+             if os.path.lexists(private / "traces" / f"{tid}.jsonl")]
+    if used:
+        raise ValueError(f"run id {run_id!r} was already used in this private directory")
     results = []
     for task in tasks:
         trials = tuple(_run_trial(task, i, model_factory, budget, private, run_id,
@@ -391,7 +421,18 @@ def save_report(report: EvalReport, private_dir: str | Path) -> Path:
 
 
 def load_report(path: str | Path) -> EvalReport:
-    """Read a saved report without following a symlink."""
-    fd = os.open(ensure_outside_git_repo(path), os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "r", encoding="ascii") as fh:
-        return EvalReport.from_json(fh.read())
+    """Read a saved report: no symlink, a regular file, at most MAX_REPORT_BYTES."""
+    fd = os.open(ensure_outside_git_repo(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPORT_BYTES:
+        os.close(fd)
+        raise ValueError(f"not a regular report file of at most {MAX_REPORT_BYTES} bytes: "
+                         f"{path}")
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_REPORT_BYTES + 1)
+    if len(data) > MAX_REPORT_BYTES:
+        raise ValueError(f"report is larger than {MAX_REPORT_BYTES} bytes: {path}")
+    try:
+        return EvalReport.from_json(data.decode("ascii"))
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"report is not ASCII JSON: {path}") from exc
