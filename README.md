@@ -29,7 +29,7 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 
 | Path | Purpose |
 |---|---|
-| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees) |
+| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees), `__main__.py` (`smoke` and `run` commands) |
 | `backend/` | FastAPI: auth, projections, Sleeper |
 | `frontend/` | Next.js app |
 | `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
@@ -67,7 +67,8 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 - Install dependencies: TODO
 - Run the backend: TODO
 - Run the frontend: TODO
-- Run the harness: TODO
+- Harness smoke test: `python3 -m harness smoke` (toy project with a failing test; the session runs the tests and summarizes them, exit 0 when the failure is reported).
+- Harness session with the scripted fake model: `python3 -m harness run --task TEXT --fake-script FILE` (needs `SPORTS_LAB_PRIVATE_DIR`; runs in a new worktree on `agent/<run-id>`; `--help` lists budget options). No real model client yet.
 - Run evals: TODO
 
 ## Safeguards
@@ -107,7 +108,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 
 | Milestone | Status |
 |---|---|
-| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection, `CLAUDE.md`, `/next`, `pr-reviewer` done; spec approved (`docs/specs/m0a-harness-shell.md`); harness modules: `llm`, `tools`, `policy`, `budget`, `trace`/`ledger`, `loop`, `context`, `workspace` done, `cli` next |
+| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection, `CLAUDE.md`, `/next`, `pr-reviewer` done; spec approved (`docs/specs/m0a-harness-shell.md`); harness modules: `llm`, `tools`, `policy`, `budget`, `trace`/`ledger`, `loop`, `context`, `workspace`, `cli` built; exit criteria checked by `/next` after merge |
 | M0b. Evals and verification gates | Not started |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
