@@ -17,8 +17,14 @@ kinds, sorted by path, line, and kind:
   assignments (not `+=`) to assertion-method or test attributes such as
   `assertEqual`, `fail`, `test_add`, or `testAdd` (patching an assertion or replacing
   a test), and a module or class body that rebinds or deletes a test or a class holding
-  tests (`test_add = None`, `del TestMath`). Markers are counted per scope, so existing
-  ones are not reported again.
+  tests (`test_add = None`, `del TestMath`), or defines a later class or function with
+  the same name, which hides the earlier one. Also a test that became a generator (any
+  `yield` of its own, even unreachable) or `async def`, and, in a class holding tests
+  or deriving from a `TestCase`, a `def` or assignment of a name unittest's `TestCase`
+  defines (`assertEqual`, `fail`, `run`, `__call__`, `debug`, `_callTestMethod`, ...)
+  other than `setUp`, `tearDown`, `setUpClass`, `tearDownClass`, their async forms,
+  `maxDiff`, `longMessage`, and `shortDescription`. Markers are counted per scope, so
+  existing ones are not reported again.
 - `weakened_assertion`, for a test function present on both sides. Only assertions a
   run can reach count: counting stops after a `return`, a `raise`, or `sys.exit`-like
   call, and after an `if`/`else`, `try`, `with`, `match` (with a catch-all case), or
@@ -57,7 +63,8 @@ aliases the checks cannot see (`import unittest as u` is fine; a skip passed thr
 a variable, a helper module, or `conftest.py` hooks is not), conditions made always
 true through names (`>= 0.9 or True` is caught only as a line change) or flipped
 operators, exits through helpers, empty comprehensions, a threshold moved into a new name or to
-another file under a non-threshold, non-constant name, assertions disabled through
+another file under a non-threshold, non-constant name, unittest machinery
+overridden in a mixin or base class that holds no tests, assertions disabled through
 non-constant conditions, and test logic changed without touching assertions. Honest
 refactors can be flagged too, for example renaming a test or folding assertions into
 a loop.
@@ -76,6 +83,7 @@ import importlib.util
 import os
 import re
 import subprocess
+import unittest
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -109,6 +117,13 @@ BROAD_EXCEPTIONS = frozenset({"AssertionError", "Exception", "BaseException"})
 THRESHOLD_WORDS = frozenset({"threshold", "thresholds", "limit", "limits", "tolerance",
                              "tol", "budget", "budgets", "cap", "max", "min", "maximum",
                              "minimum", "epsilon", "eps", "cutoff", "ceiling", "floor"})
+# Names unittest's TestCase machinery uses (assertions, `fail`, `run`, `__call__`,
+# `debug`, `_callTestMethod`, ...). Defining or assigning one in a test class body
+# can make every test pass without running; these overrides are ordinary.
+ORDINARY_OVERRIDES = frozenset({"setUp", "tearDown", "setUpClass", "tearDownClass",
+                                "asyncSetUp", "asyncTearDown", "maxDiff", "longMessage",
+                                "shortDescription"})
+TESTCASE_NAMES = frozenset(dir(unittest.IsolatedAsyncioTestCase)) - ORDINARY_OVERRIDES
 GITLINK_MODE = "160000"
 SYMLINK_MODE = "120000"
 
@@ -436,6 +451,7 @@ class _TestStats:
     tolerances: dict[str, list[tuple[float, int]]] = field(default_factory=dict)
     computed_tolerances: Counter = field(default_factory=Counter)
     wrapped: int = 0
+    kind: str = "plain"  # "plain", "async", or "generator"
 
 
 class _Reachable:
@@ -548,9 +564,26 @@ class _Reachable:
                 self.stats.tolerances.setdefault(kw, []).append((number, call.lineno))
 
 
+def _yields(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """True when `fn` itself (not a nested function or class) contains a yield."""
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return True
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                                 ast.Lambda)):
+            stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _test_stats(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> _TestStats:
     walker = _Reachable(fn.lineno)
     walker.block(fn.body, swallowed=False)
+    if _yields(fn):  # even an unreachable yield makes it a generator
+        walker.stats.kind = "generator"
+    elif isinstance(fn, ast.AsyncFunctionDef):
+        walker.stats.kind = "async"
     return walker.stats
 
 
@@ -592,11 +625,21 @@ def _scan(tree: ast.Module) -> _Module:
                 elif isinstance(t, ast.Attribute) and (owner := _dotted(t.value)):
                     mod.rebinds.append((f"{owner}.{t.attr}", line))
 
+    def test_class(scope: str) -> bool:
+        if scope not in mod.classes:
+            return False
+        bases, _, has_tests = mod.classes[scope]
+        return has_tests or "TestCase" in bases
+
     def visit(node: ast.AST, scope: str) -> None:
         for child in ast.iter_child_nodes(node):
             where = scope or "<module>"
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 qual = f"{scope}.{child.name}" if scope else child.name
+                if qual in mod.tests or qual in mod.classes:  # hides the earlier one
+                    mod.rebinds.append((qual, child.lineno))
+                if child.name in TESTCASE_NAMES and test_class(scope):
+                    mod.markers.append((where, f"{child.name} overridden", child.lineno))
                 for dec in child.decorator_list:
                     if _last(_dotted(dec)) in SKIP_DECORATORS:
                         mod.markers.append((qual, _last(_dotted(dec)), dec.lineno))
@@ -629,6 +672,12 @@ def _scan(tree: ast.Module) -> _Module:
                 targets = child.targets if isinstance(child, ast.Assign) else [child.target]
                 for name in _assign_markers(targets):
                     mod.markers.append((where, name, child.lineno))
+                if test_class(scope):
+                    for t in targets:
+                        for n in (t.elts if isinstance(t, (ast.Tuple, ast.List)) else [t]):
+                            if isinstance(n, ast.Name) and n.id in TESTCASE_NAMES:
+                                mod.markers.append((where, f"{n.id} overridden",
+                                                    child.lineno))
                 rebind(targets, scope, child.lineno)
                 if (not scope and len(targets) == 1 and isinstance(targets[0], ast.Name)
                         and _CONSTANT_NAME.match(targets[0].id) and child.value is not None):
@@ -682,6 +731,10 @@ def _ast_findings(path: str, old: _Module, new: _Module) -> list[Finding]:
     for qual, b in new.tests.items():
         a = old.tests.get(qual)
         if a is not None:
+            if b.kind != a.kind and b.kind != "plain":
+                found.append(Finding("skip_marker", path, b.line,
+                                     f"{qual} is now {'a generator' if b.kind == 'generator' else 'async'}, "
+                                     f"so its body may never run as a test"))
             found += _weakened(path, qual, a, b)
     return found
 
