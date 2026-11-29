@@ -29,6 +29,8 @@ Only these exist. Do not assume a command exists until it is listed here.
 - Protected-paths check: `git diff --name-only --no-renames main...HEAD | LABELS_JSON='[]' python3 scripts/check_protected.py`
 - Secret scan of history: `gitleaks git --redact .` (the guard uses gitleaks automatically when installed, otherwise a regex fallback)
 - Continue milestone work: run `/next` in Claude Code (`.claude/skills/next/SKILL.md`).
+- Harness smoke test (toy repo with a failing test: run tests and summarize): `python3 -m harness smoke`
+- Harness session with the scripted fake model in a new `agent/<run-id>` worktree (needs `SPORTS_LAB_PRIVATE_DIR`): `python3 -m harness run --task TEXT --fake-script FILE`
 
 TODO, not built yet: install, lint, run harness, run evals.
 
