@@ -11,9 +11,10 @@ set to mode 0700.
 random hex), valid for traces, the ledger, and a branch name.
 
 `create_session_worktree(repo, run_id, base="main", *, root=None)` creates branch
-`agent/<run-id>` at `base` and checks it out (with git hooks off) in a new worktree at `<root>/<run-id>`,
-where `root` defaults to `<repo-name>-worktrees/` beside the repository. The worktree
-must be outside any git working tree, and the branch and path must not exist yet.
+`agent/<run-id>` at `base` and checks it out, with git hooks off, in a new worktree at
+`<root>/<run-id>`, where `root` defaults to `<repo-name>-worktrees/` beside the
+repository. The worktree must be outside any git working tree, and the branch and
+path must not exist yet.
 `remove_session_worktree(repo, run_id)` removes that worktree and keeps the branch
 for review. It refuses a worktree with uncommitted or untracked changes, and a branch
 checked out in the main worktree. Gitignored files in the worktree (caches, build
@@ -133,6 +134,7 @@ def create_session_worktree(repo: str | Path, run_id: str, base: str = "main", *
     branch = BRANCH_PREFIX + run_id
     if _branch_exists(top, branch):
         raise WorkspaceError(f"branch already exists: {branch}")
+    # Default umask, not 0700: a worktree holds public repo code, not private material.
     path.parent.mkdir(parents=True, exist_ok=True)
     # No hooks: with a relative core.hooksPath, a post-checkout hook would come from
     # the checked-out base, which may hold agent-written code.
