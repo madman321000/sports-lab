@@ -125,7 +125,9 @@ class TestPaths(PolicyCase):
         for name in (".env", ".env.local", "harness/.env", ".ENV", "id_rsa", "id_ed25519",
                      "server.pem", "tls.key", "store.p12", ".netrc", "prod.env",
                      "credentials.json", ".aws/credentials", "putty.ppk", ".npmrc",
-                     ".pypirc", ".git-credentials"):
+                     ".pypirc", ".git-credentials", ".ssh/config", ".ssh/authorized_keys",
+                     ".aws/config", ".docker/config.json", ".kube/config", ".gnupg/pubring.kbx",
+                     "backup.gpg", "harness/.SSH/config"):
             self.assertDenied(p.check_read(name))
             self.assertDenied(p.check_write(name))
         self.assertAllowed(p.check_read("environment.md"))
@@ -198,7 +200,8 @@ class TestCommands(PolicyCase):
         with self.assertRaises(ValueError):
             self.policy(command_allow=[()])
         # Even when an allowlisted prefix would cover them, these stay denied.
-        p = self.policy(command_allow=[("git",), ("python3",)], mode=ApprovalMode.ALLOWLIST,
+        # A callback that approves everything cannot override the hard rules.
+        p = self.policy(command_allow=[("git", "status"), ("python3",)], mode=ApprovalMode.ALLOWLIST,
                         ask=lambda kind, subject: True)
         for argv in (["git", "push"], ["git", "push", "origin", "main"],
                      ["git", "-C", ".", "push"], ["git", "commit", "--no-verify"],
@@ -209,7 +212,8 @@ class TestCommands(PolicyCase):
         self.assertAllowed(p.check_command(["git", "status"]))
 
     def test_git_hook_skips_denied(self):
-        p = self.policy(command_allow=[("git",), ("python3",)])
+        p = self.policy(command_allow=[("git", "status"), ("python3",)], mode=ApprovalMode.ALLOWLIST,
+                        ask=lambda kind, subject: True)
         for argv in (["git", "commit", "-n", "-m", "x"], ["git", "commit", "-anm", "x"],
                      ["git", "merge", "-n", "topic"], ["git", "am", "-n"],
                      ["git", "commit", "--no-veri", "-m", "x"],
@@ -221,7 +225,8 @@ class TestCommands(PolicyCase):
         self.assertAllowed(p.check_command(["git", "log", "-n", "5"]))
 
     def test_git_config_and_repo_overrides_denied(self):
-        p = self.policy(command_allow=[("git",)])
+        p = self.policy(command_allow=[("git", "status"), ("python3",)], mode=ApprovalMode.ALLOWLIST,
+                        ask=lambda kind, subject: True)
         for argv in (["git", "config", "alias.p", "!git push"],
                      ["git", "config", "core.fsmonitor", "./x"],
                      ["git", "--exec-path=/tmp/x", "status"],
@@ -235,12 +240,40 @@ class TestCommands(PolicyCase):
                 self.policy(command_allow=[prefix])
 
     def test_git_network_subcommands_denied(self):
-        p = self.policy(command_allow=[("git",)])
+        p = self.policy(command_allow=[("git", "status"), ("python3",)], mode=ApprovalMode.ALLOWLIST,
+                        ask=lambda kind, subject: True)
         for word in ("push", "send-pack", "fetch", "pull", "clone", "ls-remote", "remote",
                      "submodule", "request-pull", "credential"):
             self.assertDenied(p.check_command(["git", word]))
             with self.assertRaises(ValueError, msg=word):
                 self.policy(command_allow=[("git", word)])
+
+    def test_git_prefix_must_name_safe_subcommand(self):
+        for prefix in (("git",), ("/usr/bin/git",), ("git", "p"), ("git", "rebase"),
+                       ("git", "-p", "status")):
+            with self.assertRaises(ValueError, msg=prefix):
+                self.policy(command_allow=[prefix])
+        p = self.policy(command_allow=[("git", "status"), ("git", "diff")])
+        self.assertAllowed(p.check_command(["git", "status", "-sb"]))
+        self.assertAllowed(p.check_command(["git", "diff", "HEAD"]))
+        self.assertDenied(p.check_command(["git", "p"]))  # could be an alias
+
+    def test_git_commands_that_run_programs_denied(self):
+        p = self.policy(command_allow=[("git", "status"), ("python3",)], mode=ApprovalMode.ALLOWLIST,
+                        ask=lambda kind, subject: True)
+        for argv in (["git", "rebase", "--exec", "git push", "HEAD~1"],
+                     ["git", "rebase", "--exec=make", "HEAD~1"],
+                     ["git", "rebase", "-x", "curl x", "HEAD~1"],
+                     ["git", "rebase", "-ix", "make", "HEAD~1"],
+                     ["git", "difftool", "-x", "curl", "HEAD"],
+                     ["git", "mergetool", "--tool=x"],
+                     ["git", "bisect", "run", "curl", "x"],
+                     ["git", "archive", "--remote=ssh://x/y", "HEAD"],
+                     ["git", "maintenance", "run", "--task=prefetch"],
+                     ["git", "filter-branch", "--tree-filter", "x"]):
+            self.assertDenied(p.check_command(argv))
+        self.assertAllowed(p.check_command(["git", "rebase", "main"]))  # approved by callback
+        self.assertAllowed(p.check_command(["git", "cherry-pick", "-x", "abc123"]))
 
     def test_command_wrappers_denied(self):
         p = self.policy(command_allow=[("python3",)])

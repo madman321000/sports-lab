@@ -26,9 +26,14 @@ Path allowlist entries ending in "/" allow that directory and everything under i
 other entries are `fnmatch` patterns on the resolved path relative to the workspace
 ("*" allows everything). Command allowlist entries are argv prefixes, compared
 exactly: ("python3", "-m", "unittest") allows that command with any extra arguments.
+A git prefix must name a subcommand from `SAFE_GIT_SUBCOMMANDS`, such as
+("git", "status"); a bare ("git",) is refused, since it would also allow aliases.
 
 Known limits: this is an allowlist, not a sandbox. An allowed command can still read
-or write anything the user can; path rules cover only the built-in file tools. Checks
+or write anything the user can, or use the network (`python3 -m pip install` under a
+("python3",) prefix); path rules cover only the built-in file tools. git reads the
+user's own config, so an alias or config setting there can run other commands when a
+callback approves an unlisted git command. Checks
 happen before the action, so a process changing symlinks in between could race them,
 and hard links are not detected.
 """
@@ -62,11 +67,23 @@ NEVER_GIT_WORDS = frozenset({
     "push", "send-pack", "fetch", "fetch-pack", "pull", "clone", "ls-remote", "remote",
     "submodule", "config", "daemon", "http-backend", "http-fetch", "http-push",
     "request-pull", "upload-pack", "receive-pack", "svn", "p4", "credential",
+    # These run other programs.
+    "difftool", "mergetool", "bisect", "maintenance", "filter-branch", "filter-repo",
+    "instaweb", "web--browse",
 })
-# git options that override config, switch repositories or directories, or swap in
-# other executables. Matched as `opt` or `opt=value`.
+# The only git subcommands a command allowlist entry may name.
+SAFE_GIT_SUBCOMMANDS = frozenset({
+    "status", "diff", "log", "show", "add", "commit", "restore", "switch", "checkout",
+    "branch", "rev-parse", "ls-files", "ls-tree", "cat-file", "grep", "blame", "stash",
+    "rm", "mv", "reset", "tag", "merge", "cherry-pick", "revert", "describe", "shortlog",
+})
+# git options that override config, switch repositories or directories, reach a remote,
+# or swap in other executables. Matched as `opt` or `opt=value` anywhere in argv, not
+# only before the subcommand. That blocks more than needed on purpose: `git diff -c`
+# and `git log -C` are denied too.
 NEVER_GIT_OPTIONS = ("-c", "-C", "--config-env", "--exec-path", "--git-dir", "--work-tree",
-                     "--namespace", "--super-prefix", "--upload-pack", "--receive-pack")
+                     "--namespace", "--super-prefix", "--upload-pack", "--receive-pack",
+                     "--remote", "--extcmd", "--tool")
 # git subcommands where `-n` means "skip hooks".
 _GIT_NO_VERIFY_N = frozenset({"commit", "merge", "am"})
 
@@ -74,7 +91,9 @@ _GIT_NO_VERIFY_N = frozenset({"commit", "merge", "am"})
 SECRET_NAME_PATTERNS = ("id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.pem", "*.key",
                         "*.p12", "*.pfx", "*.jks", "*.keystore", "*.ppk", "*.env",
                         "credentials*", ".git-credentials", ".netrc", ".pgpass", ".npmrc",
-                        ".pypirc")
+                        ".pypirc", "*.gpg")
+# Directory names that are never read or written, anywhere in a path.
+SECRET_DIR_NAMES = frozenset({".ssh", ".gnupg", ".aws", ".docker", ".kube"})
 
 
 class ApprovalMode(enum.Enum):
@@ -167,6 +186,10 @@ def _never_command(argv: list[str]) -> str | None:
         if _GIT_NO_VERIFY_N & set(args) and any(
                 a.startswith("-") and not a.startswith("--") and "n" in a[1:] for a in args):
             return "git -n (skip hooks) is never allowed"
+        if "rebase" in args and any(
+                a.startswith("--exec") or (a.startswith("-") and not a.startswith("--")
+                                           and "x" in a[1:]) for a in args):
+            return "git rebase --exec is never allowed"
     return None
 
 
@@ -207,6 +230,10 @@ class Policy:
                 raise TypeError(f"command prefix must contain non-empty strings: {prefix!r}")
             if (why := _never_command(list(prefix))) is not None:
                 raise ValueError(f"cannot allowlist {prefix!r}: {why}")
+            if (os.path.basename(prefix[0]).casefold() == "git"
+                    and (len(prefix) < 2 or prefix[1] not in SAFE_GIT_SUBCOMMANDS)):
+                raise ValueError(f"cannot allowlist {prefix!r}: a git prefix must name one "
+                                 f"of {sorted(SAFE_GIT_SUBCOMMANDS)}")
             prefixes.append(prefix)
         self.command_allow = tuple(prefixes)
 
@@ -263,6 +290,8 @@ class Policy:
             parts = PurePosixPath(candidate).parts
             if any(fnmatch.fnmatch(p.casefold(), ".env*") for p in parts):
                 return f".env files are never {kind}able: {candidate!r}"
+            if any(p.casefold() in SECRET_DIR_NAMES for p in parts):
+                return f"credential directories are never {kind}able: {candidate!r}"
             if parts and any(fnmatch.fnmatch(parts[-1].casefold(), pat)
                              for pat in SECRET_NAME_PATTERNS):
                 return f"key and credential files are never {kind}able: {candidate!r}"
