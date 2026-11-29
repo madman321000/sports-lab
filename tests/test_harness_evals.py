@@ -428,6 +428,16 @@ class TestReport(EvalTestCase):
             save_report(report, REPO_ROOT / "private-in-repo")
         self.assertFalse((REPO_ROOT / "private-in-repo").exists())
 
+    def test_baseline_run_id_reserved(self):
+        # evals/baseline.json is the baseline (eval_compare.py), never a run's report.
+        task = EvalTask("t1", "p", no_setup, [FinalTextGrader("ok")])
+        with self.assertRaises(ValueError):
+            run_eval([task], lambda t, i: FakeModel([answer("ok")]), budget=BUDGET,
+                     private_dir=self.private, run_id="baseline")
+        with self.assertRaises(ValueError):
+            save_report(EvalReport(run_id="baseline", tasks=()), self.private)
+        self.assertFalse((self.private / "evals" / "baseline.json").exists())
+
     def test_save_refuses_to_overwrite(self):
         report = self._report()
         path = save_report(report, self.private)
