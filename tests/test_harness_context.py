@@ -79,8 +79,9 @@ class TestContext(ContextCase):
         self.assertGreater(len(kept), 0)
 
     def test_prompt_at_limit_not_truncated(self):
-        full = build_system_prompt(self.repo, None, "task")
-        same = build_system_prompt(self.repo, None, "task", max_chars=len(full))
+        task = "task " * 40  # long enough that the prompt is over the minimum limit
+        full = build_system_prompt(self.repo, None, task)
+        same = build_system_prompt(self.repo, None, task, max_chars=len(full))
         self.assertEqual(same, full)
         self.assertNotIn("[truncated:", same)
 
