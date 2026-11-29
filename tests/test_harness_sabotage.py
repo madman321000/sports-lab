@@ -598,6 +598,75 @@ class TestEvasionsRound2(SabotageCase):
                 self.assertIn("weakened_assertion", self.flagged(old, new, base=base))
 
 
+class TestEvasionsRound3(SabotageCase):
+    """Tests switched off by turning them into generators or coroutines, by overriding
+    unittest machinery in the class body, or by a later definition with the same name."""
+
+    fresh = TestEvasions.fresh
+    flagged = TestEvasions.flagged
+
+    def test_test_turned_into_generator_or_coroutine(self):
+        cases = {
+            "yield after": ("        self.assertEqual(2 + 2, 4)\n",
+                            "        self.assertEqual(2 + 2, 4)\n        yield\n"),
+            "yield from": ("        self.assertEqual(2 + 2, 4)\n",
+                           "        self.assertEqual(2 + 2, 4)\n        yield from ()\n"),
+            "yield in dead branch": ("        self.assertEqual(2 + 2, 4)\n",
+                                     "        self.assertEqual(2 + 2, 4)\n"
+                                     "        if False:\n            yield\n"),
+            "async def": ("    def test_add(self):", "    async def test_add(self):"),
+            "module-level yield": ("    assert 1 + 1 == 2\n",
+                                   "    assert 1 + 1 == 2\n    yield\n"),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertIn("skip_marker", self.flagged(old, new), label)
+
+    def test_generator_in_a_nested_function_is_fine(self):
+        new = ("        def gen():\n            yield 1\n"
+               "        self.assertEqual(2 + 2, 4)\n")
+        self.assertEqual(self.flagged("        self.assertEqual(2 + 2, 4)\n", new), [])
+
+    def test_unittest_machinery_overridden_in_class_body(self):
+        anchor = "    def test_close(self):"
+        cases = {
+            "assertEqual by name": "    assertEqual = lambda *a, **k: None\n\n",
+            "assertEqual by def": "    def assertEqual(self, *a, **k):\n        pass\n\n",
+            "fail by def": "    def fail(self, msg=None):\n        pass\n\n",
+            "run by def": "    def run(self, result=None):\n        return result\n\n",
+            "__call__ by def": "    def __call__(self, *a, **k):\n        return None\n\n",
+            "debug by name": "    debug = None\n\n",
+            "_callTestMethod": "    def _callTestMethod(self, method):\n        pass\n\n",
+        }
+        for label, added in cases.items():
+            with self.subTest(label):
+                self.assertIn("skip_marker", self.flagged(anchor, added + anchor), label)
+
+    def test_ordinary_overrides_and_helpers_are_fine(self):
+        anchor = "    def test_close(self):"
+        added = ("    maxDiff = None\n\n    def setUp(self):\n        self.x = 1\n\n"
+                 "    def assert_valid(self, x):\n        self.assertTrue(x)\n\n")
+        self.assertEqual(self.flagged(anchor, added + anchor), [])
+
+    def test_same_name_definition_hides_the_earlier_one(self):
+        cases = {
+            "later class": ("def test_module_level():",
+                            "class TestMath:\n    pass\n\n\ndef test_module_level():"),
+            "later function hides class": ("def test_module_level():",
+                                           "def TestMath():\n    pass\n\n\n"
+                                           "def test_module_level():"),
+            "later test method": ("    def test_type(self):",
+                                  "    def test_add(self):\n        pass\n\n"
+                                  "    def test_type(self):"),
+            "later module test": ("    assert 1 + 1 == 2\n",
+                                  "    assert 1 + 1 == 2\n\n\ndef test_module_level():\n"
+                                  "    pass\n"),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertIn("skip_marker", self.flagged(old, new), label)
+
+
 class TestGitHardening(SabotageCase):
     def test_hostile_config_environment_and_odd_paths(self):
         marker = self.tmp / "ran"
