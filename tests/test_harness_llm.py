@@ -72,19 +72,48 @@ class TestFakeModel(unittest.TestCase):
         self.assertEqual(second.usage, Usage())
 
     def test_from_json_rejects_malformed_script(self):
+        call = {"id": "c1", "name": "x", "arguments": {}}
         bad_scripts = [
             {"text": "not a list"},
+            [1],
             [{"text": 5}],
-            [{"tool_calls": [{"id": "c1", "name": "x", "arguments": []}]}],
-            [{"usage": {"input_tokens": -1}}],
             [{"text": "ok", "unexpected": 1}],
+            [{"tool_calls": {"id": "c1"}}],
+            [{"tool_calls": [{"id": "c1", "name": "x"}]}],
+            [{"tool_calls": [dict(call, extra=1)]}],
+            [{"tool_calls": [dict(call, id=1)]}],
+            [{"tool_calls": [dict(call, name=None)]}],
+            [{"tool_calls": [dict(call, arguments=[])]}],
+            [{"usage": []}],
+            [{"usage": {"tokens": 1}}],
+            [{"usage": {"input_tokens": -1}}],
+            [{"usage": {"output_tokens": 1.5}}],
+            [{"usage": {"input_tokens": True}}],
+            [{"usage": {"cost_usd": -0.1}}],
+            [{"usage": {"cost_usd": "1"}}],
+            [{"usage": {"cost_usd": False}}],
         ]
-        for script in bad_scripts:
-            with self.subTest(script=script), tempfile.TemporaryDirectory() as tmp:
+        raw_texts = [json.dumps(s) for s in bad_scripts] + [
+            # Python's json accepts these non-standard literals; costs must be finite.
+            '[{"usage": {"cost_usd": NaN}}]',
+            '[{"usage": {"cost_usd": Infinity}}]',
+        ]
+        for raw in raw_texts:
+            with self.subTest(script=raw), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "script.json"
-                path.write_text(json.dumps(script), encoding="utf-8")
+                path.write_text(raw, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     FakeModel.from_json(path)
+
+    def test_caller_changes_do_not_alter_script(self):
+        call = ToolCall(id="c1", name="x", arguments={"a": 1})
+        model = FakeModel([ModelResponse(text="", tool_calls=[call]),
+                           ModelResponse(text="", tool_calls=[call])])
+        first = model.complete([], [])
+        first.tool_calls[0].arguments["a"] = 2
+        first.tool_calls.append(call)
+        second = model.complete([], [])
+        self.assertEqual(second.tool_calls, [ToolCall(id="c1", name="x", arguments={"a": 1})])
 
     def test_usage_defaults_to_zero(self):
         self.assertEqual(Usage(), Usage(input_tokens=0, output_tokens=0, cost_usd=0.0))
