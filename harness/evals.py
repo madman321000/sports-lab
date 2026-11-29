@@ -22,7 +22,8 @@ private report and never go into PR text.
 
 `EvalReport.to_json` / `from_json` round-trip a report; `save_report` writes it to
 `<private>/evals/<run-id>.json` (mode 0600, directory 0700, no symlinks, never inside
-a git working tree) and `load_report` reads it back.
+a git working tree, and never over an existing report) and `load_report` reads it
+back.
 """
 
 from __future__ import annotations
@@ -372,7 +373,7 @@ def run_eval(tasks: Iterable[EvalTask], model_factory: ModelFactory, *, budget: 
     command_allow = tuple(tuple(p) for p in command_allow)
     # Checked before any trial, so a bad run never stops partway and loses results.
     trial_ids = [f"{run_id}-{t.task_id}-{i}" for t in tasks for i in range(t.trials)]
-    for tid in (f"{run_id}-{t.task_id}-{t.trials - 1}" for t in tasks):  # the longest
+    for tid in trial_ids:
         if not IDENT_RE.match(tid) or has_secret(tid):
             raise ValueError(f"run_id plus task_id is too long or invalid for a trial id: "
                              f"{tid!r}")
@@ -407,14 +408,17 @@ def report_path(private_dir: str | Path, run_id: str) -> Path:
 
 
 def save_report(report: EvalReport, private_dir: str | Path) -> Path:
-    """Write the report to <private>/evals/<run-id>.json and return its path."""
+    """Write the report to <private>/evals/<run-id>.json and return its path.
+
+    Raises FileExistsError if a report (or anything else) is already at that path.
+    """
     if not isinstance(report, EvalReport):
         raise TypeError("report must be an EvalReport")
     path = report_path(private_dir, report.run_id)
     make_private_parents(path)
     if not path.parent.is_dir():
         raise ValueError(f"not a directory: {path.parent}")
-    fd = open_private(path, os.O_WRONLY | os.O_TRUNC)
+    fd = open_private(path, os.O_WRONLY | os.O_EXCL)  # never overwrites a saved report
     with os.fdopen(fd, "w", encoding="ascii") as fh:
         fh.write(report.to_json() + "\n")
     return path.resolve()
