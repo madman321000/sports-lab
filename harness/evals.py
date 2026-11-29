@@ -257,9 +257,9 @@ class EvalReport:
         for t in _typed(obj["tasks"], list, "tasks"):
             t = _obj(t, "task", {"task_id", "trials"})
             task_id = _typed(t["task_id"], str, "task_id")
-            if not RUN_ID_RE.match(task_id) or task_id in seen:
-                raise ValueError(f"bad or duplicate task_id: {task_id!r}")
-            seen.add(task_id)
+            if not RUN_ID_RE.match(task_id) or task_id.casefold() in seen:
+                raise ValueError(f"bad or duplicate (ignoring case) task_id: {task_id!r}")
+            seen.add(task_id.casefold())
             trials = []
             for index, r in enumerate(_typed(t["trials"], list, "trials")):
                 r = _obj(r, "trial", {"trial", "passed", "status", "steps", "grades"})
@@ -360,9 +360,11 @@ def run_eval(tasks: Iterable[EvalTask], model_factory: ModelFactory, *, budget: 
     tasks = list(tasks)
     if not all(isinstance(t, EvalTask) for t in tasks):
         raise TypeError("tasks must be EvalTask objects")
-    ids = [t.task_id for t in tasks]
+    # Compared ignoring case: t1 and T1 would share trace files on macOS or Windows.
+    ids = [t.task_id.casefold() for t in tasks]
     if len(set(ids)) != len(ids):
-        raise ValueError(f"duplicate task ids: {sorted({i for i in ids if ids.count(i) > 1})}")
+        raise ValueError(f"duplicate task ids (ignoring case): "
+                         f"{sorted({i for i in ids if ids.count(i) > 1})}")
     if not callable(model_factory):
         raise TypeError("model_factory must be callable")
     if not isinstance(budget, Budget):

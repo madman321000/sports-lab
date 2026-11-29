@@ -17,11 +17,14 @@ Hidden graders are declarative specs at `<private>/graders/<task-id>.json`:
                  {"type": "final_text", "pattern": "..."}]}
 
 `load_hidden_graders` builds the module 1 graders from them; no code is ever loaded.
-Unknown types, unknown or missing keys, wrong value types, files not named
-`<task-id>.json`, symlinks, and non-regular files are refused (ValueError), as are duplicate JSON keys, so a
-mistake fails closed instead of silently dropping a grader. The agent's policy denies
-the private directory, so agents cannot read these specs. They run only in the
-publish step.
+Unknown types, unknown or missing keys, duplicate JSON keys, wrong value types, files
+not named `<task-id>.json`, two specs whose task ids differ only in case, symlinks,
+and non-regular or oversized files are refused (ValueError), so a mistake fails
+closed instead of silently dropping a grader. The agent's policy denies the private
+directory, so agents cannot read these specs. They run only in the publish step.
+
+`save_baseline` validates the report (as `EvalReport.from_json` would) before writing,
+so a bad report never replaces a good baseline.
 """
 
 from __future__ import annotations
@@ -149,6 +152,10 @@ def save_baseline(report: EvalReport, private_dir: str | Path) -> Path:
     """Replace the baseline with `report` (an explicit owner action) and return its path."""
     if not isinstance(report, EvalReport):
         raise TypeError("report must be an EvalReport")
+    # Round-tripped through the validating parser, so a bad report (duplicate tasks,
+    # counts that disagree with grades) never replaces a good baseline.
+    text = report.to_json()
+    EvalReport.from_json(text)
     path = _baseline_path(private_dir)
     if os.path.islink(path):
         raise ValueError(f"refusing a baseline that is a symlink: {path}")
@@ -161,7 +168,7 @@ def save_baseline(report: EvalReport, private_dir: str | Path) -> Path:
     fd = open_private(tmp, os.O_WRONLY | os.O_EXCL)
     try:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write(report.to_json() + "\n")
+            fh.write(text + "\n")
             fh.flush()
             os.fsync(fh.fileno())  # on disk before the rename, so a crash leaves old or new
         os.replace(tmp, path)
@@ -210,8 +217,9 @@ def _read_spec(path: Path) -> Any:
                          f"{MAX_GRADER_SPEC_BYTES} bytes")
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise ValueError(f"hidden grader spec {path.name} is not JSON: {exc}") from None
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"hidden grader spec {path.name} is not valid JSON: "
+                         f"{type(exc).__name__}: {exc}") from None
 
 
 def _grader(spec: Any, where: str) -> Grader:
@@ -249,6 +257,7 @@ def load_hidden_graders(private_dir: str | Path) -> dict[str, list[Grader]]:
     if not directory.is_dir():
         raise ValueError(f"not a directory: {directory}")
     hidden: dict[str, list[Grader]] = {}
+    folded: set[str] = set()
     for entry in sorted(os.scandir(directory), key=lambda e: e.name):
         match = _SPEC_NAME_RE.match(entry.name)
         if match is None:
@@ -262,6 +271,10 @@ def load_hidden_graders(private_dir: str | Path) -> dict[str, list[Grader]]:
         items = spec["graders"]
         if not isinstance(items, list) or not items:
             raise ValueError(f"{entry.name}: 'graders' must be a non-empty list")
+        if match["task_id"].casefold() in folded:
+            raise ValueError(f"two hidden grader specs for one task id (ignoring case): "
+                             f"{entry.name}")
+        folded.add(match["task_id"].casefold())
         hidden[match["task_id"]] = [_grader(g, f"{entry.name}[{i}]")
                                     for i, g in enumerate(items)]
     return hidden
