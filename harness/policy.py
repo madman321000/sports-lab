@@ -8,8 +8,11 @@ Every check returns a `Decision`. Checks run in two stages:
      are denied, compared case-insensitively;
    - `.env*` files, key files, `$SPORTS_LAB_PRIVATE_DIR`, and configured holdout
      paths can be neither read nor written;
-   - `git push`, `--no-verify`, git config overrides, `gh`, network tools, shells, and
-     command wrappers are never run, and may not be put on the command allowlist.
+   - `--no-verify` (and its abbreviations), `gh`, network tools, shells, and the
+     listed command wrappers are never run, and neither are git's network and
+     config subcommands (`push`, `fetch`, `config`, ...), its options that change
+     config, directories, or executables (`-c`, `-C`, `--git-dir`, ...), or
+     `commit`, `merge`, or `am` with `-n`. None of these may be allowlisted.
 2. The approval mode:
    - `DENY`: allowlisted actions run; everything else is denied. Nobody is asked.
    - `ALLOWLIST`: allowlisted actions run without asking; anything else goes to the
@@ -49,11 +52,29 @@ NEVER_EXECUTABLES = frozenset({
     "telnet", "ftp", "sudo", "su", "doas",
     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
     "env", "xargs", "nohup", "exec", "command", "eval",
+    "timeout", "gtimeout", "nice", "ionice", "time", "stdbuf", "caffeinate", "script",
+    "osascript", "open", "xcrun", "chroot", "watch", "parallel", "busybox",
 })
+
+# git subcommands that use the network, push, or change config. Denied wherever they
+# appear in the arguments, which over-denies (`git log push`) rather than miss one.
+NEVER_GIT_WORDS = frozenset({
+    "push", "send-pack", "fetch", "fetch-pack", "pull", "clone", "ls-remote", "remote",
+    "submodule", "config", "daemon", "http-backend", "http-fetch", "http-push",
+    "request-pull", "upload-pack", "receive-pack", "svn", "p4", "credential",
+})
+# git options that override config, switch repositories or directories, or swap in
+# other executables. Matched as `opt` or `opt=value`.
+NEVER_GIT_OPTIONS = ("-c", "-C", "--config-env", "--exec-path", "--git-dir", "--work-tree",
+                     "--namespace", "--super-prefix", "--upload-pack", "--receive-pack")
+# git subcommands where `-n` means "skip hooks".
+_GIT_NO_VERIFY_N = frozenset({"commit", "merge", "am"})
 
 # Final path components that are never read or written: keys and credential files.
 SECRET_NAME_PATTERNS = ("id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.pem", "*.key",
-                        "*.p12", "*.pfx", "*.jks", "*.keystore", ".netrc", ".pgpass")
+                        "*.p12", "*.pfx", "*.jks", "*.keystore", "*.ppk", "*.env",
+                        "credentials*", ".git-credentials", ".netrc", ".pgpass", ".npmrc",
+                        ".pypirc")
 
 
 class ApprovalMode(enum.Enum):
@@ -124,19 +145,28 @@ def _is_protected(rel: str) -> bool:
     return False
 
 
+def _is_no_verify(arg: str) -> bool:
+    """`--no-verify` or an abbreviation git would accept for it (at least `--no-v`)."""
+    name = arg.split("=", 1)[0]
+    return len(name) >= len("--no-v") and "--no-verify".startswith(name)
+
+
 def _never_command(argv: list[str]) -> str | None:
     exe = os.path.basename(argv[0]).casefold()
     if exe in NEVER_EXECUTABLES:
         return f"{exe!r} is never allowed"
-    if "--no-verify" in argv:
+    if any(_is_no_verify(a) for a in argv[1:]):
         return "--no-verify is never allowed"
     if exe == "git":
         args = argv[1:]
-        if "push" in args:
-            return "git push is never allowed"
-        if any(a == "-c" or a.startswith("--config-env") or "hookspath" in a.casefold()
-               for a in args):
-            return "git config overrides are never allowed"
+        for a in args:
+            if a in NEVER_GIT_WORDS:
+                return f"git {a} is never allowed"
+            if a.split("=", 1)[0] in NEVER_GIT_OPTIONS or "hookspath" in a.casefold():
+                return f"git option {a.split('=', 1)[0]!r} is never allowed"
+        if _GIT_NO_VERIFY_N & set(args) and any(
+                a.startswith("-") and not a.startswith("--") and "n" in a[1:] for a in args):
+            return "git -n (skip hooks) is never allowed"
     return None
 
 

@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -122,7 +123,9 @@ class TestPaths(PolicyCase):
     def test_env_and_private_dir_unreadable(self):
         p = self.policy()
         for name in (".env", ".env.local", "harness/.env", ".ENV", "id_rsa", "id_ed25519",
-                     "server.pem", "tls.key", "store.p12", ".netrc"):
+                     "server.pem", "tls.key", "store.p12", ".netrc", "prod.env",
+                     "credentials.json", ".aws/credentials", "putty.ppk", ".npmrc",
+                     ".pypirc", ".git-credentials"):
             self.assertDenied(p.check_read(name))
             self.assertDenied(p.check_write(name))
         self.assertAllowed(p.check_read("environment.md"))
@@ -141,16 +144,9 @@ class TestPaths(PolicyCase):
     def test_private_dir_defaults_to_env(self):
         inner_private = self.ws / "priv"
         inner_private.mkdir()
-        old = os.environ.get("SPORTS_LAB_PRIVATE_DIR")
-        os.environ["SPORTS_LAB_PRIVATE_DIR"] = str(inner_private)
-        try:
+        with mock.patch.dict(os.environ, {"SPORTS_LAB_PRIVATE_DIR": str(inner_private)}):
             p = Policy(self.ws, read_allow=ALL, write_allow=ALL, command_allow=[],
                        mode=ApprovalMode.DENY)
-        finally:
-            if old is None:
-                del os.environ["SPORTS_LAB_PRIVATE_DIR"]
-            else:
-                os.environ["SPORTS_LAB_PRIVATE_DIR"] = old
         self.assertDenied(p.check_read("priv/x"))
 
     def test_holdout_denied(self):
@@ -211,6 +207,48 @@ class TestCommands(PolicyCase):
                      ["curl", "https://example.com"], ["bash", "-c", "gh pr list"]):
             self.assertDenied(p.check_command(argv))
         self.assertAllowed(p.check_command(["git", "status"]))
+
+    def test_git_hook_skips_denied(self):
+        p = self.policy(command_allow=[("git",), ("python3",)])
+        for argv in (["git", "commit", "-n", "-m", "x"], ["git", "commit", "-anm", "x"],
+                     ["git", "merge", "-n", "topic"], ["git", "am", "-n"],
+                     ["git", "commit", "--no-veri", "-m", "x"],
+                     ["git", "commit", "--no-v", "-m", "x"],
+                     ["python3", "x.py", "--no-verify"]):
+            self.assertDenied(p.check_command(argv))
+        self.assertAllowed(p.check_command(["git", "commit", "-m", "x"]))
+        self.assertAllowed(p.check_command(["git", "commit", "-am", "x"]))
+        self.assertAllowed(p.check_command(["git", "log", "-n", "5"]))
+
+    def test_git_config_and_repo_overrides_denied(self):
+        p = self.policy(command_allow=[("git",)])
+        for argv in (["git", "config", "alias.p", "!git push"],
+                     ["git", "config", "core.fsmonitor", "./x"],
+                     ["git", "--exec-path=/tmp/x", "status"],
+                     ["git", "--git-dir=/tmp/other/.git", "status"],
+                     ["git", "--git-dir", "/tmp/other/.git", "status"],
+                     ["git", "--work-tree=/tmp", "status"], ["git", "--namespace=x", "log"],
+                     ["git", "-C", "/tmp", "status"], ["git", "--config-env=a.b=C", "log"]):
+            self.assertDenied(p.check_command(argv))
+        for prefix in (("git", "config"), ("git", "-c"), ("git", "--git-dir=x")):
+            with self.assertRaises(ValueError, msg=prefix):
+                self.policy(command_allow=[prefix])
+
+    def test_git_network_subcommands_denied(self):
+        p = self.policy(command_allow=[("git",)])
+        for word in ("push", "send-pack", "fetch", "pull", "clone", "ls-remote", "remote",
+                     "submodule", "request-pull", "credential"):
+            self.assertDenied(p.check_command(["git", word]))
+            with self.assertRaises(ValueError, msg=word):
+                self.policy(command_allow=[("git", word)])
+
+    def test_command_wrappers_denied(self):
+        p = self.policy(command_allow=[("python3",)])
+        for wrapper in ("timeout", "nice", "time", "stdbuf", "nohup", "caffeinate", "script",
+                        "osascript", "open", "xcrun", "env", "xargs"):
+            self.assertDenied(p.check_command([wrapper, "git", "push"]))
+            with self.assertRaises(ValueError, msg=wrapper):
+                self.policy(command_allow=[(wrapper,)])
 
 
 class TestModes(PolicyCase):
