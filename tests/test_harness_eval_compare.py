@@ -151,6 +151,20 @@ class TestBaseline(CompareTestCase):
         leftovers = [p.name for p in (self.private / "evals").iterdir()]
         self.assertEqual(leftovers, ["baseline.json"])
 
+    def test_invalid_report_never_replaces_baseline(self):
+        good = report("good", task("a", [True]))
+        save_baseline(good, self.private)
+        bad_reports = [report("dup", task("a", [True]), task("a", [False])),
+                       report("bad", TaskResult("a", (TrialResult(
+                           trial=0, passed=True, status="done", steps=1,
+                           grades=(GradeResult(False, "g", "no"),)),)))]
+        for bad in bad_reports:
+            with self.assertRaises(ValueError):
+                save_baseline(bad, self.private)
+        self.assertEqual(load_baseline(self.private), good)
+        self.assertEqual([p.name for p in (self.private / "evals").iterdir()],
+                         ["baseline.json"])
+
     def test_baseline_refuses_symlinks_and_repo_paths(self):
         (self.private / "evals").mkdir()
         target = self.tmp / "elsewhere.json"
@@ -229,9 +243,22 @@ class TestHiddenGraders(CompareTestCase):
                 with self.assertRaises(ValueError):
                     load_hidden_graders(self.private)
                 path.unlink()
-        self.write_spec("t1.json", "not json")
-        with self.assertRaises(ValueError):
-            load_hidden_graders(self.private)
+        # Deep nesting must fail as ValueError too, not escape as RecursionError.
+        for text in ("not json", "[" * 100_000):
+            self.write_spec("t1.json", text)
+            with self.assertRaises(ValueError):
+                load_hidden_graders(self.private)
+
+    def test_hidden_grader_task_ids_differing_only_in_case(self):
+        spec = {"graders": [{"type": "final_text", "pattern": "x"}]}
+        self.write_spec("alpha.json", spec)
+        self.write_spec("ALPHA.json", spec)
+        names = sorted(p.name for p in (self.private / "graders").iterdir())
+        if len(names) == 2:  # a case-sensitive file system keeps both: ambiguous, refused
+            with self.assertRaises(ValueError):
+                load_hidden_graders(self.private)
+        else:  # a case-insensitive one keeps a single file under one name
+            self.assertEqual(len(load_hidden_graders(self.private)), 1)
 
     def test_hidden_grader_files_must_be_plain_task_files(self):
         outside = self.tmp / "outside.json"

@@ -290,6 +290,16 @@ class TestRunEval(EvalTestCase):
                  budget=BUDGET, private_dir=self.private)
         self.assertEqual(recorder.seen[0][1], [])
 
+    def test_task_ids_differing_only_in_case_rejected(self):
+        # t1 and T1 would share trace files on a case-insensitive file system.
+        tasks = [EvalTask("t1", "p", no_setup, [FinalTextGrader("x")]),
+                 EvalTask("T1", "p", no_setup, [FinalTextGrader("x")])]
+        with self.assertRaises(ValueError):
+            run_eval(tasks, lambda t, i: FakeModel([answer("x")]),
+                     budget=BUDGET, private_dir=self.private)
+        traces = self.private / "traces"
+        self.assertEqual(list(traces.glob("*")) if traces.exists() else [], [])
+
     def test_bad_runs_refused_before_any_trial(self):
         ran: list[int] = []
 
@@ -393,6 +403,8 @@ class TestReport(EvalTestCase):
         cases = {
             "bad task id": lambda d: d["tasks"][0].update(task_id="bad id!"),
             "duplicate task": lambda d: d["tasks"].append(d["tasks"][0]),
+            "duplicate task in another case": lambda d: d["tasks"].append(
+                dict(d["tasks"][0], task_id=d["tasks"][0]["task_id"].upper())),
             "negative trial": lambda d: first_trial(d).update(trial=-1),
             "negative steps": lambda d: first_trial(d).update(steps=-1),
             "repeated trial": lambda d: d["tasks"][0]["trials"].append(first_trial(d)),
