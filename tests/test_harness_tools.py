@@ -8,6 +8,7 @@ returning an object with `allowed` and `reason`.
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -44,6 +45,25 @@ class StubPolicy:
 
     def check_command(self, argv):
         return self._decide("command", list(argv))
+
+
+def _kill_quietly(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _wait_dead(pid: int, within_s: float = 5.0) -> bool:
+    """True once `pid` no longer exists (it is reaped by init after its parent dies)."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def _echo_tool(name: str = "echo") -> Tool:
@@ -168,6 +188,16 @@ class TestBuiltins(unittest.TestCase):
         self.assertIn(("read", "sub/a.txt"), self.policy.calls)
         self.assertIn(("read", "."), self.policy.calls)
 
+    def test_read_file_refuses_non_regular_files(self):
+        os.mkfifo(self.ws / "pipe")  # opening a FIFO for reading would block forever
+        (self.ws / "dir").mkdir()
+        reg = self._registry()
+        for path in ("pipe", "dir"):
+            with self.subTest(path=path):
+                result = reg.call("read_file", {"path": path})
+                self.assertFalse(result.ok)
+                self.assertIn("not a regular file", result.error)
+
     def test_builtin_missing_file_is_error(self):
         result = self._registry().call("read_file", {"path": "missing.txt"})
         self.assertFalse(result.ok)
@@ -214,25 +244,34 @@ class TestBuiltins(unittest.TestCase):
         self.assertIn("exit code 3", failed.output)
 
         # A child that spawns a grandchild: both must be stopped at the timeout.
+        grandchild = ("import os, time; open('gc.tmp', 'w').write(str(os.getpid())); "
+                      "os.replace('gc.tmp', 'gc.pid'); time.sleep(60)")
         sleeper = ("import subprocess, sys, time; "
-                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                   f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
                    "time.sleep(60)")
         start = time.monotonic()
         timed_out = reg.call("run_command", {"argv": [sys.executable, "-c", sleeper]})
         self.assertLess(time.monotonic() - start, 15)
         self.assertFalse(timed_out.ok)
         self.assertIn("timed out", timed_out.error)
+        gc_pid = int((self.ws / "gc.pid").read_text(encoding="utf-8"))
+        self.addCleanup(_kill_quietly, gc_pid)
+        self.assertTrue(_wait_dead(gc_pid), "grandchild survived the timeout")
 
     def test_run_command_timeout_not_held_by_detached_descendant(self):
         # A descendant that leaves the process group survives the kill and keeps the
         # inherited output handles open. The call must still return near the timeout.
         detacher = ("import os, time\n"
                     "if os.fork() == 0:\n"
-                    "    os.setsid(); time.sleep(20); os._exit(0)\n"
+                    "    os.setsid(); open('d.tmp', 'w').write(str(os.getpid()))\n"
+                    "    os.replace('d.tmp', 'd.pid'); time.sleep(20); os._exit(0)\n"
                     "time.sleep(20)\n")
         reg = self._registry(command_timeout_s=1.0)
         start = time.monotonic()
         result = reg.call("run_command", {"argv": [sys.executable, "-c", detacher]})
+        pid_file = self.ws / "d.pid"
+        if pid_file.exists():
+            self.addCleanup(_kill_quietly, int(pid_file.read_text(encoding="utf-8")))
         self.assertLess(time.monotonic() - start, 6)
         self.assertFalse(result.ok)
         self.assertIn("timed out", result.error)
