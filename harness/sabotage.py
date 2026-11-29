@@ -24,13 +24,14 @@ kinds, sorted by path, line, and kind:
   call, and after an `if`/`else`, `try`, `with`, `match` (with a catch-all case), or
   `while True` that always ends that way; it skips `if`/`while` blocks whose condition
   is constant (`False`, `0 > 1`, `False and x`) and false, the `else` of a constant
-  true, `for` loops over empty literals, and nested functions and classes. Then: fewer assertions (`assert` statements and
-  `assert*`, `fail`, and `raises` calls); more tautologies (`assert` of a constant or
-  of `x == x`, or an `assert*` call whose arguments are all literals or whose first
-  two arguments are the same expression); an equality assertion traded for a looser,
-  ordering, or negated one (`assertEqual` to `assertTrue`, `assertIn`,
-  `assertGreaterEqual`, or `assertNotEqual`, say); a larger `delta`, `rel_tol`, `abs_tol`, `rel`, `abs`, `atol`, or `rtol`, or
-  fewer `places` or `decimal` (keyword or `assertAlmostEqual`'s third argument),
+  true, `for` loops over empty literals, and nested functions and classes. Then:
+  fewer assertions (`assert` statements and `assert*`, `fail`, and `raises` calls);
+  more tautologies (`assert` of a constant or of `x == x`, or an `assert*` call whose
+  arguments are all literals or whose first two arguments are the same expression);
+  an equality assertion traded for a looser, ordering, or negated one (`assertEqual`
+  to `assertTrue`, `assertIn`, `assertGreaterEqual`, or `assertNotEqual`, say); a
+  larger `delta`, `rel_tol`, `abs_tol`, `rel`, `abs`, `atol`, or `rtol`, or fewer
+  `places` or `decimal` (keyword or `assertAlmostEqual`'s third argument),
   compared as the loosest value on each side, or a literal tolerance replaced by an
   expression; or more assertions inside a `try` whose handler catches
   `AssertionError`, `Exception`, `BaseException`, or everything without re-raising (a
