@@ -29,7 +29,7 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 
 | Path | Purpose |
 |---|---|
-| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model) |
+| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools) |
 | `backend/` | FastAPI: auth, projections, Sleeper |
 | `frontend/` | Next.js app |
 | `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
@@ -107,7 +107,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 
 | Milestone | Status |
 |---|---|
-| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection, `CLAUDE.md`, `/next`, `pr-reviewer` done; spec approved (`docs/specs/m0a-harness-shell.md`); harness modules: `llm` done, `tools` next |
+| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection, `CLAUDE.md`, `/next`, `pr-reviewer` done; spec approved (`docs/specs/m0a-harness-shell.md`); harness modules: `llm`, `tools` done, `policy` next |
 | M0b. Evals and verification gates | Not started |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
