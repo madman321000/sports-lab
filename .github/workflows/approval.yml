@@ -17,7 +17,7 @@ permissions:
 jobs:
   approval:
     name: approval
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/approve ')
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/approve ')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -60,8 +60,9 @@ jobs:
 
 
           def parse_approve(body):
-              """Return the short SHA if body is exactly '/approve <7-40 hex>', else None."""
-              m = APPROVE_RE.fullmatch(body) if isinstance(body, str) else None
+              """Return the short SHA if body, ignoring leading and trailing spaces, tabs,
+              and newlines, is exactly '/approve <7-40 lowercase hex>'. Else None."""
+              m = APPROVE_RE.fullmatch(body.strip(" \t\r\n")) if isinstance(body, str) else None
               return m.group(1) if m else None
 
 

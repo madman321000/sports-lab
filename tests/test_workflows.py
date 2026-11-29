@@ -51,12 +51,20 @@ class TestParseApprove(unittest.TestCase):
         self.assertEqual(approval.parse_approve("/approve 0123456"), "0123456")
         self.assertEqual(approval.parse_approve("/approve " + HEAD), HEAD)
 
+    def test_surrounding_whitespace_ignored(self):
+        for body in ["/approve 0123456 ", "/approve 0123456\n", " /approve 0123456",
+                     "\t/approve 0123456\r\n", "\n\n/approve 0123456  \n"]:
+            with self.subTest(body=body):
+                self.assertEqual(approval.parse_approve(body), "0123456")
+
     def test_invalid(self):
         for body in ["/approve 012345", "/approve " + HEAD + "8", "/approve 0123ABC",
-                     "/approve 012345g", "/approve 0123456 ", "/approve 0123456\n",
-                     " /approve 0123456", "/approve  0123456", "/approve 0123456 now",
-                     "/APPROVE 0123456", "lgtm /approve 0123456", "/approve", "", None,
-                     "/approve 0123456\n/approve 0123456"]:
+                     "/approve 012345g", "/approve  0123456", "/approve\t0123456",
+                     "/approve\n0123456", "/approve 0123456 now", "/approve 0123456.",
+                     "/APPROVE 0123456", "lgtm /approve 0123456", "/approve", "", "   ",
+                     None, "/approve 0123456\n/approve 0123456",
+                     "/approve 0123456\nlooks good", "\xa0/approve 0123456",
+                     "/approve 0123456\u2003", "\ufeff/approve 0123456"]:
             with self.subTest(body=body):
                 self.assertIsNone(approval.parse_approve(body))
 
@@ -123,6 +131,12 @@ class TestWorkflowFiles(unittest.TestCase):
         self.assertNotIn("pull_request_target", text)
         self.assertNotRegex(text, r"(?m)^\s*(-\s*)?uses:",
                             "approval workflow must not check out or run actions")
+
+    def test_job_filter_allows_leading_whitespace(self):
+        # The job-level filter must not skip a comment that parse_approve would accept.
+        text = APPROVAL_YML.read_text()
+        self.assertIn("contains(github.event.comment.body, '/approve ')", text)
+        self.assertNotIn("startsWith(github.event.comment.body", text)
 
     def test_approval_never_interpolates_into_shell(self):
         self.assertNotIn("${{", run_block(APPROVAL_YML.read_text()))
