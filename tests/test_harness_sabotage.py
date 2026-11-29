@@ -642,11 +642,45 @@ class TestEvasionsRound3(SabotageCase):
             with self.subTest(label):
                 self.assertIn("skip_marker", self.flagged(anchor, added + anchor), label)
 
+    def test_unittest_machinery_overridden_outside_the_class(self):
+        anchor = "def test_module_level():"
+        cases = {
+            "TestMath.run": "TestMath.run = lambda self, result=None: None\n\n\n",
+            "TestMath.__call__": "TestMath.__call__ = lambda self, *a: None\n\n\n",
+            "unittest.TestCase.run": "unittest.TestCase.run = lambda self, r=None: None\n\n\n",
+        }
+        for label, added in cases.items():
+            with self.subTest(label):
+                self.assertIn("skip_marker", self.flagged(anchor, added + anchor), label)
+
+    def test_removed_assertion_aliases_count_on_every_python(self):
+        anchor = "    def test_close(self):"
+        added = "    def assertEquals(self, *a):\n        pass\n\n"
+        self.assertIn("skip_marker", self.flagged(anchor, added + anchor))
+
     def test_ordinary_overrides_and_helpers_are_fine(self):
         anchor = "    def test_close(self):"
-        added = ("    maxDiff = None\n\n    def setUp(self):\n        self.x = 1\n\n"
+        added = ("    maxDiff = None\n    longMessage = True\n\n"
+                 "    def setUp(self):\n        self.x = 1\n\n"
+                 "    def tearDown(self):\n        self.x = 0\n\n"
+                 "    @classmethod\n    def setUpClass(cls):\n        cls.y = 1\n\n"
+                 "    @classmethod\n    def tearDownClass(cls):\n        cls.y = 0\n\n"
+                 "    async def asyncSetUp(self):\n        self.z = 1\n\n"
+                 "    async def asyncTearDown(self):\n        self.z = 0\n\n"
+                 "    def shortDescription(self):\n        return None\n\n"
                  "    def assert_valid(self, x):\n        self.assertTrue(x)\n\n")
         self.assertEqual(self.flagged(anchor, added + anchor), [])
+
+    def test_helper_test_class_inside_a_test_is_fine(self):
+        old = "        self.assertIsInstance(1, int)\n"
+        new = old + ("\n        class Inner(unittest.TestCase):\n"
+                     "            def run(self, result=None):\n                return result\n")
+        self.assertEqual(self.flagged(old, new), [])
+
+    def test_async_conversion_in_an_async_test_case_is_fine(self):
+        base = BASE_TEST.replace("unittest.TestCase", "unittest.IsolatedAsyncioTestCase")
+        self.assertEqual(self.flagged("    def test_type(self):",
+                                      "    async def test_type(self):", base=base), [])
 
     def test_same_name_definition_hides_the_earlier_one(self):
         cases = {
