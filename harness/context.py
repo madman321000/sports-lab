@@ -8,19 +8,23 @@
 
 The notes are read into the returned string only. Nothing is written anywhere.
 
-The prompt is cut to `max_chars`. Rules and task come first, so the methods notes
-are cut before them. A cut prompt ends with the marker
+The prompt is cut to `max_chars`, keeping its leading part: the methods notes are
+cut first, and the task or rules only when they alone exceed the limit. Whenever any
+content is left out, the prompt ends with the marker
 `[truncated: prompt cut to N chars]` and is exactly `max_chars` long. The notes file
 is read only up to what could fit, so a huge file is never read whole.
 
 The private directory must be outside any git working tree (checked with
 `harness.trace.ensure_outside_git_repo`, which also refuses a symlinked directory).
-A symlinked `notes/` directory or `METHODS.md`, or a `METHODS.md` that is not a
-regular file, is refused with ValueError rather than followed.
+A symlinked `notes/` directory or `METHODS.md`, a `notes` that is not a directory,
+or a `METHODS.md` that is not a regular file (a FIFO is opened non-blocking, so it
+cannot hang the read) is refused with ValueError rather than followed. Other open
+or read failures raise OSError.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -48,8 +52,11 @@ def build_system_prompt(repo_root: str | Path, private_dir: str | Path | None, t
     if private_dir is not None:
         methods = _read_methods(Path(private_dir), limit=max_chars + 1)
         if methods is not None:
+            text, cut = methods
+            # A cut read keeps its trailing text, so the prompt stays over the limit
+            # and is marked; only a complete file is trimmed.
             parts.append("# Methods already tried (notes/METHODS.md)\n\n"
-                         + methods.rstrip("\n"))
+                         + (text if cut else text.rstrip("\n")))
     prompt = "\n\n".join(parts) + "\n"
     if len(prompt) <= max_chars:
         return prompt
@@ -57,24 +64,54 @@ def build_system_prompt(repo_root: str | Path, private_dir: str | Path | None, t
     return prompt[:max_chars - len(marker)] + marker
 
 
-def _read_methods(private_dir: Path, *, limit: int) -> str | None:
-    """Up to `limit` chars of notes/METHODS.md, or None when it does not exist."""
+def _read_methods(private_dir: Path, *, limit: int) -> tuple[str, bool] | None:
+    """(text, cut): up to `limit` chars of notes/METHODS.md, and whether the read
+    stopped before the end of the file. None when the notes or the file do not exist.
+
+    `notes/` and `METHODS.md` are each opened with O_NOFOLLOW, the file relative to the
+    open directory, so a symlink swapped in after the private-dir check is not followed.
+    """
     root = ensure_outside_git_repo(private_dir)
-    notes = root / METHODS_PATH[0]
-    if os.path.islink(notes):
-        raise ValueError(f"refusing a symlinked notes directory: {notes}")
-    path = notes / METHODS_PATH[1]
-    if not os.path.lexists(path):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    notes_fd = _open_or_none(root / METHODS_PATH[0],
+                             os.O_RDONLY | os.O_DIRECTORY | nofollow, None, "notes directory")
+    if notes_fd is None:
         return None
-    if os.path.islink(path):
-        raise ValueError(f"refusing a symlinked methods file: {path}")
-    # O_NOFOLLOW closes the gap between the check above and the open.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"methods file is not a regular file: {path}")
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            data = fh.read(limit * 4)  # a UTF-8 char is at most 4 bytes
+        fd = _open_or_none(METHODS_PATH[1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+                           notes_fd, "methods file")
+    finally:
+        os.close(notes_fd)
+    if fd is None:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"methods file is not a regular file: {root / Path(*METHODS_PATH)}")
+        max_bytes = limit * 4  # a UTF-8 char is at most 4 bytes
+        chunks: list[bytes] = []
+        total = 0
+        while total < max_bytes:
+            chunk = os.read(fd, min(65_536, max_bytes - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        more = info.st_size > total  # the file goes on past what was read
     finally:
         os.close(fd)
-    return data.decode("utf-8", errors="replace")[:limit]
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    return text[:limit], more or len(text) > limit
+
+
+def _open_or_none(path: str | Path, flags: int, dir_fd: int | None, what: str) -> int | None:
+    """Open, returning None if it does not exist and ValueError for a symlink or wrong type."""
+    try:
+        return os.open(path, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            raise ValueError(f"refusing {what} (a symlink or not the expected type): "
+                             f"{path}") from None
+        raise
