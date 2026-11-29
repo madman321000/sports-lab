@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from harness.ledger import Ledger
 from harness.trace import IDENT_RE
@@ -165,6 +166,31 @@ class TestWorktree(TmpCase):
         with self.assertRaises(WorkspaceError):
             create_session_worktree(repo, "run-2", root=root)
         self.assertEqual(git(repo, "branch", "--list", "agent/run-2"), "")
+
+    def test_unknown_base_error_names_base(self):
+        repo = self.make_repo()
+        with self.assertRaisesRegex(WorkspaceError, "does-not-exist"):
+            create_session_worktree(repo, "run-x", base="does-not-exist", root=self.tmp / "wts")
+
+    def test_caller_git_env_ignored(self):
+        repo = self.make_repo()
+        other = self.tmp / "other"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "main")
+        env = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        with mock.patch.dict(os.environ, env):
+            create_session_worktree(repo, "run-1", root=self.tmp / "wts")
+        self.assertEqual(git(repo, "branch", "--list", "agent/run-1").strip(" *+"), "agent/run-1")
+        self.assertEqual(git(other, "branch", "--list", "agent/*"), "")
+
+    def test_worktree_add_runs_no_hooks(self):
+        repo = self.make_repo()
+        marker = self.tmp / "hook-ran"
+        hook = repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        hook.chmod(0o755)
+        create_session_worktree(repo, "run-1", root=self.tmp / "wts")
+        self.assertFalse(marker.exists())
 
     def test_remove_keeps_branch(self):
         repo = self.make_repo()
