@@ -368,9 +368,7 @@ def run_eval(tasks: Iterable[EvalTask], model_factory: ModelFactory, *, budget: 
     if not isinstance(budget, Budget):
         raise TypeError("budget must be a Budget")
     run_id = new_run_id() if run_id is None else run_id
-    if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id) or run_id in RESERVED_RUN_IDS:
-        raise ValueError(f"run_id must match {RUN_ID_RE.pattern} and not be reserved "
-                         f"({sorted(RESERVED_RUN_IDS)})")
+    _check_run_id(run_id)
     if budget.max_steps is None and budget.max_wall_s is None:
         raise ValueError("budget must set max_steps or max_wall_s so each session ends")
     command_allow = tuple(tuple(p) for p in command_allow)
@@ -400,10 +398,16 @@ def run_eval(tasks: Iterable[EvalTask], model_factory: ModelFactory, *, budget: 
 # --- saved reports ------------------------------------------------------------------
 
 
-def report_path(private_dir: str | Path, run_id: str) -> Path:
-    if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id) or run_id in RESERVED_RUN_IDS:
+def _check_run_id(run_id: Any) -> None:
+    # casefold: macOS and Windows file systems ignore case, so "Baseline" is baseline.json.
+    if (not isinstance(run_id, str) or not RUN_ID_RE.match(run_id)
+            or run_id.casefold() in RESERVED_RUN_IDS):
         raise ValueError(f"run_id must match {RUN_ID_RE.pattern} and not be reserved "
-                         f"({sorted(RESERVED_RUN_IDS)})")
+                         f"({sorted(RESERVED_RUN_IDS)}, in any case)")
+
+
+def report_path(private_dir: str | Path, run_id: str) -> Path:
+    _check_run_id(run_id)
     private = ensure_outside_git_repo(private_dir)
     evals = private / "evals"
     if os.path.islink(evals):

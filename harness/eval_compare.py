@@ -18,7 +18,7 @@ Hidden graders are declarative specs at `<private>/graders/<task-id>.json`:
 
 `load_hidden_graders` builds the module 1 graders from them; no code is ever loaded.
 Unknown types, unknown or missing keys, wrong value types, files not named
-`<task-id>.json`, symlinks, and non-regular files are refused (ValueError), so a
+`<task-id>.json`, symlinks, and non-regular files are refused (ValueError), as are duplicate JSON keys, so a
 mistake fails closed instead of silently dropping a grader. The agent's policy denies
 the private directory, so agents cannot read these specs. They run only in the
 publish step.
@@ -162,6 +162,8 @@ def save_baseline(report: EvalReport, private_dir: str | Path) -> Path:
     try:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fh.write(report.to_json() + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())  # on disk before the rename, so a crash leaves old or new
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -183,6 +185,13 @@ def load_baseline(private_dir: str | Path) -> EvalReport | None:
 # --- hidden graders -----------------------------------------------------------------
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"duplicate keys: {sorted({k for k in keys if keys.count(k) > 1})}")
+    return dict(pairs)
+
+
 def _read_spec(path: Path) -> Any:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -196,8 +205,11 @@ def _read_spec(path: Path) -> Any:
                          f"{MAX_GRADER_SPEC_BYTES} bytes")
     with os.fdopen(fd, "rb") as fh:
         data = fh.read(MAX_GRADER_SPEC_BYTES + 1)
+    if len(data) > MAX_GRADER_SPEC_BYTES:  # it grew after the fstat
+        raise ValueError(f"hidden grader spec {path.name} is larger than "
+                         f"{MAX_GRADER_SPEC_BYTES} bytes")
     try:
-        return json.loads(data.decode("utf-8"))
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
     except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"hidden grader spec {path.name} is not JSON: {exc}") from None
 
