@@ -7,6 +7,7 @@ Tests for the repo. Fixtures here must be tiny and synthetic. Never real data.
 - `test_claude_config.py`: pins the Claude Code workflow (`CLAUDE.md` imports `AGENTS.md`, `/next` steps and stop conditions, read-only `pr-reviewer`).
 - `test_guards.py`: stages dummy artifacts and model-note files in a temporary git repo and checks that the guard and hooks reject them. Also covers `check_readme.py`.
 - `test_harness_llm.py`: the harness model interface and the scripted fake model (ordering, request recording, exhaustion, JSON script loading and validation).
-- `test_harness_readme.py`: `harness/README.md` mentions every module in `harness/`.
+- `test_harness_tools.py`: the harness tool registry (argument validation, error results, sorted specs) and the built-in tools (workspace confinement, policy checks, no-shell commands, timeouts, minimal environment, output caps), using a stub policy.
+- `test_harness_readme.py`: the Modules section of `harness/README.md` has a bullet for every module in `harness/`.
 
 Run: `python3 -m unittest discover -s tests -v`
