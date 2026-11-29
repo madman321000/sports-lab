@@ -143,6 +143,10 @@ class TestGraders(EvalTestCase):
             self.assertFalse(result.passed, path)
         (self.work / "adir").mkdir()
         self.assertFalse(FileContainsGrader("adir", "x").grade(self.work, DONE).passed)
+        os.mkfifo(self.work / "pipe")  # would block forever if it were opened for reading
+        fifo = FileContainsGrader("pipe", "x").grade(self.work, DONE)
+        self.assertFalse(fifo.passed)
+        self.assertIn("regular file", fifo.detail)
 
     def test_final_text_grader(self):
         self.assertTrue(FinalTextGrader(r"all\s+good").grade(self.work, DONE).passed)
