@@ -18,7 +18,8 @@ worktree is removed and the empty branch is kept. It exits 0 when the session fi
 final answer, 1 when it stops on a budget limit or a model error, and 2 on a usage or
 setup error, which is reported before any worktree is made when the cause is the
 private directory or the script. An invalid private directory makes `smoke` exit 2
-too. No holdout is configured yet; it is added to the policy when one exists (M1).
+too. If the trace or ledger cannot be opened, `run` exits 2 and keeps the worktree and
+branch. No holdout is configured yet; it is added to the policy when one exists (M1).
 
 No real model client exists yet; both commands use test doubles and no network.
 """
@@ -186,8 +187,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"kept branch {branch} (agent branches are never deleted by the harness)",
               file=sys.stderr)
         return 2
-    result, trace_path = _session(args.task, model, worktree, private, budget, run_id,
-                                  branch, system_prompt)
+    try:
+        result, trace_path = _session(args.task, model, worktree, private, budget, run_id,
+                                      branch, system_prompt)
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot run the session: {exc}", file=sys.stderr)
+        print(f"kept worktree {worktree} and branch {branch}", file=sys.stderr)
+        return 2
     print(f"run id: {run_id}")
     print(f"branch: {branch}")
     print(f"worktree: {worktree}")
