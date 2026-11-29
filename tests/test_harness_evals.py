@@ -430,13 +430,18 @@ class TestReport(EvalTestCase):
 
     def test_baseline_run_id_reserved(self):
         # evals/baseline.json is the baseline (eval_compare.py), never a run's report.
+        # Case variants too: macOS and Windows file systems ignore case by default.
         task = EvalTask("t1", "p", no_setup, [FinalTextGrader("ok")])
-        with self.assertRaises(ValueError):
-            run_eval([task], lambda t, i: FakeModel([answer("ok")]), budget=BUDGET,
-                     private_dir=self.private, run_id="baseline")
-        with self.assertRaises(ValueError):
-            save_report(EvalReport(run_id="baseline", tasks=()), self.private)
-        self.assertFalse((self.private / "evals" / "baseline.json").exists())
+        for run_id in ("baseline", "Baseline", "BASELINE"):
+            with self.subTest(run_id):
+                with self.assertRaises(ValueError):
+                    run_eval([task], lambda t, i: FakeModel([answer("ok")]), budget=BUDGET,
+                             private_dir=self.private, run_id=run_id)
+                with self.assertRaises(ValueError):
+                    save_report(EvalReport(run_id=run_id, tasks=()), self.private)
+        evals = self.private / "evals"
+        names = [p.name.lower() for p in evals.iterdir()] if evals.exists() else []
+        self.assertNotIn("baseline.json", names)
 
     def test_save_refuses_to_overwrite(self):
         report = self._report()

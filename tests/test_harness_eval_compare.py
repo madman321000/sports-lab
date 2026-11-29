@@ -18,6 +18,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 from harness.eval_compare import (  # noqa: E402
+    MAX_GRADER_SPEC_BYTES,
     Comparison,
     compare,
     load_baseline,
@@ -217,6 +218,10 @@ class TestHiddenGraders(CompareTestCase):
             "not an object": [],
             "bool exit": {"graders": [{"type": "command", "argv": ["x"],
                                        "expect_exit": True}]},
+            "duplicate key": '{"graders": [{"type": "final_text", "pattern": "a", '
+                             '"pattern": "b"}]}',
+            "duplicate top-level key": '{"graders": [], "graders": '
+                                       '[{"type": "final_text", "pattern": "a"}]}',
         }
         for label, spec in bad_specs.items():
             with self.subTest(label):
@@ -239,6 +244,9 @@ class TestHiddenGraders(CompareTestCase):
             "symlink": lambda: (graders / "t1.json").symlink_to(outside),
             "directory": lambda: (graders / "t1.json").mkdir(),
             "fifo": lambda: os.mkfifo(graders / "t1.json"),
+            "oversized": lambda: (graders / "t1.json").write_text(
+                '{"graders": [{"type": "final_text", "pattern": "x"}]}'
+                + " " * MAX_GRADER_SPEC_BYTES),
         }
         for label, make in cases.items():
             with self.subTest(label):
