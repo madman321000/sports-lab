@@ -9,7 +9,9 @@
 The notes are read into the returned string only. Nothing is written anywhere.
 
 The prompt is cut to `max_chars`, keeping its leading part: the methods notes are
-cut first, and the task or rules only when they alone exceed the limit. Whenever any
+cut first, and the task or rules only when they alone exceed the limit minus the
+marker's length (about 40 chars). An empty or whitespace-only notes file adds no
+section. Supported on macOS and Linux (it needs `O_DIRECTORY` and `dir_fd`). Whenever any
 content is left out, the prompt ends with the marker
 `[truncated: prompt cut to N chars]` and is exactly `max_chars` long. The notes file
 is read only up to what could fit, so a huge file is never read whole.
@@ -51,7 +53,7 @@ def build_system_prompt(repo_root: str | Path, private_dir: str | Path | None, t
              "# Task\n\n" + task]
     if private_dir is not None:
         methods = _read_methods(Path(private_dir), limit=max_chars + 1)
-        if methods is not None:
+        if methods is not None and (methods[1] or methods[0].strip()):
             text, cut = methods
             # A cut read keeps its trailing text, so the prompt stays over the limit
             # and is marked; only a complete file is trimmed.
@@ -74,12 +76,13 @@ def _read_methods(private_dir: Path, *, limit: int) -> tuple[str, bool] | None:
     root = ensure_outside_git_repo(private_dir)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     notes_fd = _open_or_none(root / METHODS_PATH[0],
-                             os.O_RDONLY | os.O_DIRECTORY | nofollow, None, "notes directory")
+                             os.O_RDONLY | os.O_DIRECTORY | nofollow, None, "notes directory",
+                             root / METHODS_PATH[0])
     if notes_fd is None:
         return None
     try:
         fd = _open_or_none(METHODS_PATH[1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
-                           notes_fd, "methods file")
+                           notes_fd, "methods file", root / Path(*METHODS_PATH))
     finally:
         os.close(notes_fd)
     if fd is None:
@@ -104,7 +107,8 @@ def _read_methods(private_dir: Path, *, limit: int) -> tuple[str, bool] | None:
     return text[:limit], more or len(text) > limit
 
 
-def _open_or_none(path: str | Path, flags: int, dir_fd: int | None, what: str) -> int | None:
+def _open_or_none(path: str | Path, flags: int, dir_fd: int | None, what: str,
+                  shown: Path) -> int | None:
     """Open, returning None if it does not exist and ValueError for a symlink or wrong type."""
     try:
         return os.open(path, flags, dir_fd=dir_fd)
@@ -113,5 +117,5 @@ def _open_or_none(path: str | Path, flags: int, dir_fd: int | None, what: str) -
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
             raise ValueError(f"refusing {what} (a symlink or not the expected type): "
-                             f"{path}") from None
+                             f"{shown}") from None
         raise
