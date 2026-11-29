@@ -21,7 +21,10 @@ limit.
 
 Trace events: `session.start` (step 0), `model.response`, `tool.result`, and
 `tool.skipped` (step n), `session.end` (last step). Trace and ledger text is redacted
-by their writers; a model error reason is redacted before it is returned as well.
+by their writers; the returned `final_text` and model error reason are redacted too.
+Event steps count charged model steps, so a rejected response does not advance them.
+If writing `session.end` or finishing the ledger fails while another exception is
+already propagating, that failure is swallowed and the original exception is raised.
 """
 
 from __future__ import annotations
@@ -36,7 +39,6 @@ from harness.llm import Message, Model, ModelResponse, ToolCall, Usage
 from harness.tools import ToolRegistry, ToolResult
 from harness.trace import TraceWriter, redact, secret_env_values
 
-STATUSES = ("done", "budget", "error")
 DEFAULT_BRANCH = "local"
 
 
@@ -100,6 +102,8 @@ def run_session(task: str, model: Model, registry: ToolRegistry, budget: Budget,
     step = 0
     final_text = ""
     status, reason = "error", "interrupted"
+    in_flight = False
+    extra = secret_env_values()
     try:
         trace.write(run_id, 0, "session.start", {"task": task, "branch": branch,
                                                  "limits": tracker.snapshot()["limits"]})
@@ -112,16 +116,18 @@ def run_session(task: str, model: Model, registry: ToolRegistry, budget: Budget,
             if hit is not None:
                 status, reason = "budget", hit
                 break
-            step += 1
+            specs = registry.specs()  # outside the try: a registry bug is not a model error
             try:
-                response = _check_response(model.complete(list(messages), registry.specs()))
+                response = _check_response(model.complete(list(messages), specs))
                 tracker.charge(response.usage)
             except Exception as exc:  # the model failed; record it and stop
                 # Redacted here too, since callers may print the reason.
                 status, reason = "error", redact(f"model_error: {type(exc).__name__}: {exc}",
-                                                 secret_env_values())
+                                                 extra)
                 break
-            final_text = response.text
+            step = tracker.snapshot()["steps"]
+            # The model keeps the raw text; the returned copy is redacted for printing.
+            final_text = redact(response.text, extra)
             trace.write(run_id, step, "model.response", {
                 "text": response.text,
                 "tool_calls": [_call_data(c) for c in response.tool_calls],
@@ -147,20 +153,35 @@ def run_session(task: str, model: Model, registry: ToolRegistry, budget: Budget,
                 messages.append(Message("tool", _tool_message(result), tool_call_id=c.id))
     except BaseException as exc:
         status, reason = "error", f"interrupted: {type(exc).__name__}"
+        in_flight = True
         raise
     finally:
-        _finish(trace, ledger, tracker, run_id, step, status, reason)
+        _finish(trace, ledger, tracker, run_id, step, status, reason,
+                best_effort=in_flight)
     return SessionResult(status=status, stop_reason=reason, final_text=final_text,
                          steps=tracker.snapshot()["steps"])
 
 
 def _finish(trace: TraceWriter, ledger: Ledger, tracker: BudgetTracker, run_id: str,
-            step: int, status: str, reason: str) -> None:
+            step: int, status: str, reason: str, *, best_effort: bool) -> None:
+    """Write session.end and finish the ledger row, each attempted even if the other fails.
+
+    With `best_effort` (an exception is already propagating), failures here are
+    swallowed so the original exception is the one the caller sees. Otherwise the
+    first failure is raised after both have been attempted.
+    """
     snap = tracker.snapshot()
+    errors: list[BaseException] = []
     try:
         trace.write(run_id, step, "session.end", {"status": status, "stop_reason": reason,
                                                   "budget": snap})
-    finally:
+    except Exception as exc:
+        errors.append(exc)
+    try:
         ledger.finish_run(run_id, status=status, stop_reason=reason, steps=snap["steps"],
                           input_tokens=snap["input_tokens"],
                           output_tokens=snap["output_tokens"], cost_usd=snap["cost_usd"])
+    except Exception as exc:
+        errors.append(exc)
+    if errors and not best_effort:
+        raise errors[0]
