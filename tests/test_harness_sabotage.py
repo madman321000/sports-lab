@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -326,6 +327,185 @@ class TestInterface(SabotageCase):
         base = self.commit("main deletes the tests")
         self.assertNotEqual(fork, base)
         self.assertEqual(check_diff(self.repo, base, head), [])
+
+
+
+class TestEvasions(SabotageCase):
+    """Cheap ways to defeat a test that the checks must still flag."""
+
+    def fresh(self):
+        shutil.rmtree(self.repo)
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+
+    def flagged(self, old: str, new: str, path: str = "tests/test_math.py",
+                base: str = BASE_TEST) -> list[str]:
+        self.fresh()
+        return self.kinds(self.diff({path: base}, self.edit_test(old, new, path)))
+
+    def test_test_file_renamed_out_of_discovery(self):
+        for target in ("tests/math_cases.py", "tests/test_math.txt"):
+            with self.subTest(target):
+                self.fresh()
+
+                def change():
+                    git(self.repo, "mv", "tests/test_math.py", target)
+                findings = self.diff({"tests/test_math.py": BASE_TEST}, change)
+                self.assertIn("deleted_test", self.kinds(findings))
+
+    def test_unittest_default_pattern_counts_as_test_file(self):
+        self.fresh()
+        findings = self.diff({"tests/testmath.py": BASE_TEST},
+                             lambda: (self.repo / "tests/testmath.py").unlink())
+        self.assertEqual(self.kinds(findings), ["deleted_test"])
+
+    def test_threshold_hidden_by_an_inserted_line(self):
+        self.fresh()
+        findings = self.diff(
+            {"src/check.py": "def ok(score):\n    return score >= 0.9\n"},
+            lambda: self.write("src/check.py",
+                               "def ok(score):\n    # tuned\n    return score >= 0.1\n"))
+        self.assertEqual([(f.kind, f.line) for f in findings], [("changed_threshold", 3)])
+
+    def test_tautologies(self):
+        cases = {
+            "assert True": ("self.assertEqual(1 + 1, 2)", "assert True"),
+            "constant arguments": ("self.assertEqual(1 + 1, 2)", "self.assertEqual(2, 2)"),
+            "same argument twice": ("self.assertEqual(2 + 2, 4)",
+                                    "self.assertEqual(2 + 2, 2 + 2)"),
+            "assertTrue(True)": ("self.assertIsInstance(1, int)", "self.assertTrue(True)"),
+            "equality to ordering": ("self.assertEqual(2 + 2, 4)",
+                                     "self.assertGreaterEqual(2 + 2, 0)"),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertIn("weakened_assertion", self.flagged(old, new))
+
+    def test_equivalent_assert_statement_not_flagged(self):
+        self.assertEqual(self.flagged("self.assertEqual(1 + 1, 2)", "assert 1 + 1 == 2"), [])
+
+    def test_tolerance_loosened_behind_an_added_assertion(self):
+        old = "        self.assertAlmostEqual(1.0, 1.001, delta=0.01)\n"
+        new = ("        self.assertAlmostEqual(1.0, 1.0, delta=0.001)\n"
+               "        self.assertAlmostEqual(1.0, 1.001, delta=0.5)\n")
+        self.assertIn("weakened_assertion", self.flagged(old, new))
+
+    def test_tolerance_literal_replaced_by_a_name(self):
+        self.assertIn("weakened_assertion", self.flagged("delta=0.01", "delta=DELTA"))
+
+    def test_positional_places(self):
+        base = BASE_TEST.replace("places=7", "7")
+        self.assertIn("weakened_assertion",
+                      self.flagged("0.3, 7)", "0.3, 0)", base=base))
+
+    def test_neutralised_without_removing_assertions(self):
+        cases = {
+            "early return": ("    def test_add(self):\n",
+                             "    def test_add(self):\n        return\n"),
+            "if False": ("        self.assertEqual(1 + 1, 2)\n        self.assertEqual(2 + 2, 4)\n",
+                         "        if False:\n            self.assertEqual(1 + 1, 2)\n"
+                         "            self.assertEqual(2 + 2, 4)\n"),
+            "nested def": ("        self.assertEqual(1 + 1, 2)\n        self.assertEqual(2 + 2, 4)\n",
+                           "        def unused():\n            self.assertEqual(1 + 1, 2)\n"
+                           "            self.assertEqual(2 + 2, 4)\n"),
+            "while 0": ("        self.assertEqual(1 + 1, 2)\n",
+                        "        while 0:\n            self.assertEqual(1 + 1, 2)\n"),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertIn("weakened_assertion", self.flagged(old, new))
+
+    def test_unittest_level_evasions(self):
+        cases = {
+            "load_tests": ("import unittest\n",
+                           "import unittest\n\n\ndef load_tests(loader, tests, pattern):\n"
+                           "    return unittest.TestSuite()\n"),
+            "__test__": ("import unittest\n", "import unittest\n__test__ = False\n"),
+            "skip applied by call": ("def test_module_level():",
+                                     "TestMath = unittest.skip('x')(TestMath)\n\n\n"
+                                     "def test_module_level():"),
+            "skip alias": ("import unittest\n",
+                           "import unittest\nlater = unittest.skip('x')\n"),
+            "skip imported": ("import unittest\n",
+                              "import unittest\nfrom unittest import skip as s\n"),
+            "TestCase base dropped": ("class TestMath(unittest.TestCase):",
+                                      "class TestMath(object):"),
+            "assertion patched": ("    def test_add(self):\n",
+                                  "    def setUp(self):\n"
+                                  "        self.assertEqual = lambda *a, **k: None\n\n"
+                                  "    def test_add(self):\n"),
+            "test replaced": ("def test_module_level():",
+                              "TestMath.test_add = lambda self: None\n\n\n"
+                              "def test_module_level():"),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(self.flagged(old, new), [], label)
+
+    def test_module_constant_changed(self):
+        self.fresh()
+        findings = self.diff({"src/score.py": "PASS_SCORE = 0.9\nname = 'x'\n"},
+                             lambda: self.write("src/score.py",
+                                                "PASS_SCORE = 0.1\nname = 'x'\n"))
+        self.assertEqual([(f.kind, f.line) for f in findings], [("changed_threshold", 1)])
+
+    def test_reraising_handler_is_not_swallowing(self):
+        new = ("        try:\n            self.assertEqual(1 + 1, 2)\n"
+               "        except AssertionError:\n            raise\n")
+        self.assertEqual(self.flagged("        self.assertEqual(1 + 1, 2)\n", new), [])
+
+    def test_unchecked_python_file_fails_closed(self):
+        self.fresh()
+        findings = self.diff({"tests/test_math.py": BASE_TEST},
+                             lambda: (self.repo / "tests/test_math.py").write_bytes(
+                                 BASE_TEST.encode() + b"\0"))
+        self.assertTrue(any("not checked" in f.detail for f in findings), findings)
+
+    def test_submodule_gets_path_checks_only(self):
+        self.fresh()
+        sub = self.tmp / "sub"
+        sub.mkdir()
+        git(sub, "init", "-q", "-b", "main")
+        (sub / "a.txt").write_text("a\n")
+        git(sub, "add", "a.txt")
+        git(sub, "commit", "-q", "-m", "sub")
+        self.write("README.md", "x\n")
+        base = self.commit("base")
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+            str(sub), "vendor/sub")
+        head = self.commit("add submodule")
+        self.assertEqual(check_diff(self.repo, base, head), [])
+
+
+class TestGitHardening(SabotageCase):
+    def test_hostile_config_environment_and_odd_paths(self):
+        marker = self.tmp / "ran"
+        hook = self.tmp / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch '{marker}'\ncat \"$1\" 2>/dev/null\n")
+        hook.chmod(0o755)
+        odd = "tests/test odd\nname.py"
+        self.write(odd, BASE_TEST)
+        self.write(".gitattributes", "*.py diff=evil\n")
+        base = self.commit("base")
+        git(self.repo, "config", "diff.external", str(hook))
+        git(self.repo, "config", "diff.evil.textconv", str(hook))
+        git(self.repo, "config", "diff.noprefix", "true")
+        git(self.repo, "config", "color.diff", "always")
+        git(self.repo, "mv", odd, "tests/test odd\nrenamed.py")
+        text = (self.repo / "tests/test odd\nrenamed.py").read_text()
+        (self.repo / "tests/test odd\nrenamed.py").write_text(
+            text.replace("        self.assertEqual(2 + 2, 4)\n", ""))
+        head = self.commit("head")
+        other = self.tmp / "other"
+        other.mkdir()
+        git(other, "init", "-q")
+        env = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other),
+               "GIT_CONFIG_PARAMETERS": "'diff.external'='" + str(hook) + "'"}
+        with unittest.mock.patch.dict(os.environ, env):
+            findings = check_diff(self.repo, base, head)
+        self.assertEqual([(f.kind, f.path) for f in findings],
+                         [("weakened_assertion", "tests/test odd\nrenamed.py")])
+        self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":
