@@ -13,6 +13,7 @@ class TestHarnessReadme(unittest.TestCase):
         text = (HARNESS / "README.md").read_text(encoding="utf-8")
         # Only the "## Modules" section counts, and each module needs its own bullet,
         # so a passing mention elsewhere (such as a "Next:" line) is not enough.
+        self.assertIn("\n## Modules\n", text, "harness/README.md needs a '## Modules' section")
         section = text.split("\n## Modules\n", 1)[1].split("\n## ", 1)[0]
         modules = sorted(p.name for p in HARNESS.glob("*.py") if p.name != "__init__.py")
         self.assertTrue(modules, "expected at least one harness module")

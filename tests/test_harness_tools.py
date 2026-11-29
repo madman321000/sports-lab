@@ -223,6 +223,28 @@ class TestBuiltins(unittest.TestCase):
         self.assertFalse(timed_out.ok)
         self.assertIn("timed out", timed_out.error)
 
+    def test_run_command_timeout_not_held_by_detached_descendant(self):
+        # A descendant that leaves the process group survives the kill and keeps the
+        # inherited output handles open. The call must still return near the timeout.
+        detacher = ("import os, time\n"
+                    "if os.fork() == 0:\n"
+                    "    os.setsid(); time.sleep(20); os._exit(0)\n"
+                    "time.sleep(20)\n")
+        reg = self._registry(command_timeout_s=1.0)
+        start = time.monotonic()
+        result = reg.call("run_command", {"argv": [sys.executable, "-c", detacher]})
+        self.assertLess(time.monotonic() - start, 6)
+        self.assertFalse(result.ok)
+        self.assertIn("timed out", result.error)
+
+    def test_run_command_caps_streams_separately(self):
+        reg = self._registry(max_output_chars=200)
+        script = "import sys; print('o' * 5000); print('TRACEBACK-HERE', file=sys.stderr)"
+        result = reg.call("run_command", {"argv": [sys.executable, "-c", script]})
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("TRACEBACK-HERE", result.output)  # large stdout does not hide stderr
+        self.assertIn("[truncated", result.output)
+
     def test_run_command_argv_validated(self):
         reg = self._registry()
         for argv in ("echo hi", [], ["echo", 1], [""]):
