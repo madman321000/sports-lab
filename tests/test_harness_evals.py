@@ -141,6 +141,10 @@ class TestGraders(EvalTestCase):
         for path in ("../outside.txt", str(outside), "link.txt"):
             result = FileContainsGrader(path, "secret").grade(self.work, DONE)
             self.assertFalse(result.passed, path)
+        (self.work / "out.txt").write_text("secret word")
+        (self.work / "inner.txt").symlink_to(self.work / "out.txt")
+        self.assertTrue(FileContainsGrader("out.txt", "secret").grade(self.work, DONE).passed)
+        self.assertFalse(FileContainsGrader("inner.txt", "secret").grade(self.work, DONE).passed)
         (self.work / "adir").mkdir()
         self.assertFalse(FileContainsGrader("adir", "x").grade(self.work, DONE).passed)
         os.mkfifo(self.work / "pipe")  # would block forever if it were opened for reading
@@ -286,6 +290,42 @@ class TestRunEval(EvalTestCase):
                  budget=BUDGET, private_dir=self.private)
         self.assertEqual(recorder.seen[0][1], [])
 
+    def test_bad_runs_refused_before_any_trial(self):
+        ran: list[int] = []
+
+        def setup(workspace):
+            ran.append(1)
+
+        task = EvalTask("t1", "p", setup, [FinalTextGrader("ok")])
+        factory = lambda t, i: FakeModel([answer("ok")])  # noqa: E731
+        unbounded = Budget(max_steps=None, max_tokens=100, max_cost_usd=None, max_wall_s=None)
+        with self.assertRaises(ValueError):
+            run_eval([task], factory, budget=unbounded, private_dir=self.private)
+        long_task = EvalTask("t" * 64, "p", setup, [FinalTextGrader("ok")], trials=2)
+        with self.assertRaises(ValueError):
+            run_eval([task, long_task], factory, budget=BUDGET, private_dir=self.private,
+                     run_id="r" * 64)
+        self.assertEqual(ran, [])
+
+        run_eval([task], factory, budget=BUDGET, private_dir=self.private, run_id="fixed")
+        self.assertEqual(ran, [1])
+        with self.assertRaises(ValueError):  # the run id was used before in this ledger
+            run_eval([task], factory, budget=BUDGET, private_dir=self.private, run_id="fixed")
+        self.assertEqual(ran, [1])
+
+    def test_raising_grader_name_redacted_and_capped(self):
+        secret = "ghp_" + "Q7w6" * 9  # built at run time, shaped like a guard pattern
+
+        class Named(RaisingGrader):
+            name = secret + "x" * 500
+
+        task = EvalTask("named", "p", no_setup, [Named()])
+        report = run_eval([task], lambda t, i: FakeModel([answer("ok")]),
+                          budget=BUDGET, private_dir=self.private)
+        grade = report.tasks[0].trials[0].grades[0]
+        self.assertNotIn(secret, grade.grader)
+        self.assertLessEqual(len(grade.grader), 200)
+
     def test_trace_and_ledger_written_to_private_dir(self):
         task = EvalTask("traced", "p", no_setup, [FinalTextGrader("ok")], trials=2)
         report = run_eval([task], lambda t, i: FakeModel([answer("ok")]),
@@ -324,6 +364,44 @@ class TestReport(EvalTestCase):
         for bad in ("[]", "{}", '{"run_id": "x", "tasks": [{"task_id": 1}]}', "not json"):
             with self.assertRaises(ValueError, msg=bad):
                 EvalReport.from_json(bad)
+
+    def test_report_json_values_validated(self):
+        good = json.loads(self._report().to_json())
+
+        def broken(change):
+            data = json.loads(json.dumps(good))
+            change(data)
+            return json.dumps(data)
+
+        def first_trial(d):
+            return d["tasks"][0]["trials"][0]
+
+        cases = {
+            "bad task id": lambda d: d["tasks"][0].update(task_id="bad id!"),
+            "duplicate task": lambda d: d["tasks"].append(d["tasks"][0]),
+            "negative trial": lambda d: first_trial(d).update(trial=-1),
+            "negative steps": lambda d: first_trial(d).update(steps=-1),
+            "repeated trial": lambda d: d["tasks"][0]["trials"].append(first_trial(d)),
+            "passed with failed grade": lambda d: first_trial(d)["grades"][0].update(
+                passed=False),
+            "failed with passing grades": lambda d: first_trial(d).update(passed=False),
+            "no grades": lambda d: first_trial(d).update(grades=[]),
+            "bad status": lambda d: first_trial(d).update(status="weird"),
+        }
+        for label, change in cases.items():
+            with self.assertRaises(ValueError, msg=label):
+                EvalReport.from_json(broken(change))
+
+    def test_load_refuses_non_regular_file(self):
+        (self.private / "evals").mkdir(parents=True)
+        fifo = self.private / "evals" / "pipe.json"
+        os.mkfifo(fifo)  # would block forever if opened for a blocking read
+        with self.assertRaises(ValueError):
+            load_report(fifo)
+        big = self.private / "evals" / "big.json"
+        big.write_text(" " * 20_000_000)
+        with self.assertRaises(ValueError):
+            load_report(big)
 
     def test_report_saved_in_private_dir_only(self):
         report = self._report()
