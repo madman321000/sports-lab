@@ -442,6 +442,12 @@ class TestEvasions(SabotageCase):
             with self.subTest(label):
                 self.assertNotEqual(self.flagged(old, new), [], label)
 
+    def test_attributes_named_like_assertions_are_not_patches(self):
+        new = ("    def setUp(self):\n        self.asserts = 0\n        self.asserts += 1\n"
+               "        self.tests = []\n        self.testing = True\n\n"
+               "    def test_add(self):\n")
+        self.assertEqual(self.flagged("    def test_add(self):\n", new), [])
+
     def test_module_constant_changed(self):
         self.fresh()
         findings = self.diff({"src/score.py": "PASS_SCORE = 0.9\nname = 'x'\n"},
