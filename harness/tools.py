@@ -11,9 +11,10 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, BinaryIO, Callable, Protocol
 
 # Argument types a tool may declare. bool is checked before int, so True is not an int.
 PARAM_TYPES: dict[type, str] = {str: "str", int: "int", float: "float", bool: "bool",
@@ -137,6 +138,17 @@ def _cap(text: str, limit: int) -> str:
     return text[:limit] + f"\n[truncated {len(text) - limit} chars]"
 
 
+def _read_capped(stream: BinaryIO, limit: int) -> str:
+    """Read at most about `limit` chars from the start of a binary stream."""
+    stream.seek(0)
+    data = stream.read(limit * 4 + 1)  # a UTF-8 char is at most 4 bytes
+    total = stream.seek(0, os.SEEK_END)
+    text = data.decode("utf-8", errors="replace")
+    if len(text) > limit or total > len(data):
+        return text[:limit] + "\n[truncated]"
+    return text
+
+
 def _denied(decision: PolicyDecision) -> ToolResult | None:
     if decision.allowed:
         return None
@@ -150,6 +162,11 @@ def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
 
     Each tool refuses paths that resolve outside the workspace (absolute paths, `..`,
     symlinks) on its own, then asks the policy, then acts.
+
+    Known limits: the path check happens before the read or write, so a process
+    changing symlinks in between could race it; and a command's descendant that leaves
+    its process group (for example with setsid) is not killed at the timeout, though
+    it cannot keep the call from returning.
     """
     root = Path(workspace).resolve(strict=True)
 
@@ -170,7 +187,8 @@ def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
             return outside(path)
         if (denied := _denied(policy.check_read(path))) is not None:
             return denied
-        return _cap(target.read_text(encoding="utf-8", errors="replace"), max_output_chars)
+        with target.open("rb") as fh:
+            return _read_capped(fh, max_output_chars)
 
     def list_dir(path: str) -> ToolResult | str:
         target = inside(path)
@@ -197,23 +215,26 @@ def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
         if (denied := _denied(policy.check_command(list(argv)))) is not None:
             return denied
         env = {k: os.environ[k] for k in COMMAND_ENV_KEYS if k in os.environ}
-        # No shell. A new session lets a timeout kill the whole process group.
-        proc = subprocess.Popen(list(argv), cwd=root, env=env, shell=False,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            stdout, stderr = proc.communicate(timeout=command_timeout_s)
-        except subprocess.TimeoutExpired:
+        # No shell. Output goes to temporary files, not pipes, so a descendant that
+        # escapes the kill cannot hold the call open. A new session lets a timeout
+        # kill the whole process group.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(list(argv), cwd=root, env=env, shell=False,
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    start_new_session=True)
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
-            return _error(f"run_command: timed out after {command_timeout_s:g}s")
-        text = (f"exit code {proc.returncode}\n"
-                f"--- stdout ---\n{stdout.decode('utf-8', errors='replace')}"
-                f"--- stderr ---\n{stderr.decode('utf-8', errors='replace')}")
-        return _cap(text, max_output_chars)
+                proc.wait(timeout=command_timeout_s)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                return _error(f"run_command: timed out after {command_timeout_s:g}s")
+            half = max(1, max_output_chars // 2)
+            stdout, stderr = _read_capped(out, half), _read_capped(err, half)
+        return (f"exit code {proc.returncode}\n"
+                f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}")
 
     return [
         Tool("read_file", "Read a UTF-8 text file in the workspace.", {"path": str}, read_file),
