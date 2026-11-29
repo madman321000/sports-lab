@@ -189,6 +189,12 @@ class TestWorktree(TmpCase):
         hook = repo / ".git" / "hooks" / "post-checkout"
         hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
         hook.chmod(0o755)
+        # Pin the hooks path so a global core.hooksPath cannot make this pass vacuously.
+        git(repo, "config", "core.hooksPath", str(hook.parent))
+        # Control: a plain worktree add does run the hook.
+        git(repo, "worktree", "add", "-q", "-b", "control", str(self.tmp / "control"), "main")
+        self.assertTrue(marker.exists())
+        marker.unlink()
         create_session_worktree(repo, "run-1", root=self.tmp / "wts")
         self.assertFalse(marker.exists())
 
