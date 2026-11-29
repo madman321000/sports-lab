@@ -166,7 +166,9 @@ def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
     Known limits: the path check happens before the read or write, so a process
     changing symlinks in between could race it; and a command's descendant that leaves
     its process group (for example with setsid) is not killed at the timeout, though
-    it cannot keep the call from returning.
+    it cannot keep the call from returning. Command output is spooled to temporary
+    files without a size limit, so disk use is bounded only by the timeout (and, for
+    such a descendant, by its lifetime); budgets and the command policy limit this.
     """
     root = Path(workspace).resolve(strict=True)
 
@@ -187,6 +189,8 @@ def builtin_tools(workspace: str | Path, policy: PolicyLike, *,
             return outside(path)
         if (denied := _denied(policy.check_read(path))) is not None:
             return denied
+        if not target.is_file():  # a FIFO or device could block or never end
+            return _error(f"read_file: not a regular file: {path!r}")
         with target.open("rb") as fh:
             return _read_capped(fh, max_output_chars)
 
