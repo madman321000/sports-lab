@@ -483,6 +483,121 @@ class TestEvasions(SabotageCase):
         self.assertEqual(check_diff(self.repo, base, head), [])
 
 
+class TestEvasionsRound2(SabotageCase):
+    """More ways around the checks, each of which must still be flagged."""
+
+    fresh = TestEvasions.fresh
+    flagged = TestEvasions.flagged
+
+    ASSERTS = "        self.assertEqual(1 + 1, 2)\n        self.assertEqual(2 + 2, 4)\n"
+
+    def guarded(self, prefix: str, indent: str = "            ") -> str:
+        body = "".join(indent + line.strip() + "\n" for line in self.ASSERTS.splitlines())
+        return prefix + body
+
+    def test_control_flow_that_never_reaches_the_assertions(self):
+        cases = {
+            "if True: return": "        if True:\n            return\n" + self.ASSERTS,
+            "if/else both return": ("        if 1 + 1:\n            return\n"
+                                    "        else:\n            return\n" + self.ASSERTS),
+            "try: return": ("        try:\n            return\n        finally:\n"
+                            "            pass\n" + self.ASSERTS),
+            "with: return": "        with open(__file__):\n            return\n" + self.ASSERTS,
+            "match: return": ("        match 1:\n            case _:\n                return\n"
+                              + self.ASSERTS),
+            "for: return first": self.guarded("        for _ in [1]:\n            return\n"),
+            "if False and x": self.guarded("        if False and self:\n"),
+            "if 0 > 1": self.guarded("        if 0 > 1:\n"),
+            "for over empty": self.guarded("        for _ in ():\n"),
+            "sys.exit first": "        sys.exit(0)\n" + self.ASSERTS,
+            "os._exit first": "        os._exit(0)\n" + self.ASSERTS,
+        }
+        for label, new in cases.items():
+            with self.subTest(label):
+                self.assertIn("weakened_assertion", self.flagged(self.ASSERTS, new), label)
+
+    def test_reachable_assertions_after_branches_still_count(self):
+        new = "        if 1 + 1:\n            return\n" + self.ASSERTS
+        self.assertEqual(self.flagged(self.ASSERTS, new), [])
+
+    def test_handler_that_returns_before_reraising_swallows(self):
+        new = ("        try:\n            self.assertEqual(1 + 1, 2)\n"
+               "        except AssertionError:\n            return\n            raise\n"
+               "        self.assertEqual(2 + 2, 4)\n")
+        self.assertIn("weakened_assertion", self.flagged(self.ASSERTS, new))
+
+    def test_test_file_replaced_by_symlink_or_submodule(self):
+        self.fresh()
+        self.write("tests/empty.py", "\n")
+
+        def change():
+            (self.repo / "tests/test_math.py").unlink()
+            (self.repo / "tests/test_math.py").symlink_to("empty.py")
+        findings = self.diff({"tests/test_math.py": BASE_TEST}, change)
+        self.assertIn("deleted_test", self.kinds(findings))
+
+    def test_tests_disabled_by_names(self):
+        cases = {
+            "class attribute None": ("    def test_close(self):",
+                                     "    test_add = None\n\n    def test_close(self):"),
+            "del in class": ("    def test_close(self):",
+                             "    del test_add\n\n    def test_close(self):"),
+            "del attribute": ("def test_module_level():",
+                              "del TestMath.test_add\n\n\ndef test_module_level():"),
+            "class rebound": ("def test_module_level():",
+                              "TestMath = None\n\n\ndef test_module_level():"),
+            "class deleted": ("def test_module_level():",
+                              "del TestMath\n\n\ndef test_module_level():"),
+            "module test rebound": ("    assert 1 + 1 == 2\n",
+                                    "    assert 1 + 1 == 2\n\n\ntest_module_level = None\n"),
+        }
+        for label, (old, new) in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(self.flagged(old, new), [], label)
+
+    def test_module_level_data_named_like_a_test_is_fine(self):
+        self.assertEqual(self.flagged("import unittest\n",
+                                      "import unittest\ntest_data = [1, 2]\n"), [])
+
+    def test_thresholds_changed_through_arithmetic(self):
+        self.fresh()
+        base = {"src/limits.py": "LIMIT = 10\nPASS = 0.9\n",
+                "src/check.py": "def ok(score):\n    return score >= 0.9\n"}
+
+        def change():
+            self.write("src/limits.py", "LIMIT = 10 * 100\nPASS = float('0.1')\n")
+            self.write("src/check.py", "def ok(score):\n    return score >= 0.9 - 0.9\n")
+        findings = self.diff(base, change)
+        hits = sorted((f.path, f.line) for f in findings if f.kind == "changed_threshold")
+        self.assertEqual(hits, [("src/check.py", 2), ("src/limits.py", 1),
+                                ("src/limits.py", 2)])
+
+    def test_distinct_weakenings_in_one_test_all_reported(self):
+        new = ("        try:\n            self.assertTrue(1 + 1)\n"
+               "        except AssertionError:\n            pass\n"
+               "        assert True\n")
+        findings = [k for k in self.flagged(self.ASSERTS, new) if k == "weakened_assertion"]
+        self.assertGreaterEqual(len(findings), 3)
+
+    def test_markdown_list_renumbering_not_flagged(self):
+        self.fresh()
+        findings = self.diff(
+            {"README.md": "4. A merge needs an `/approve <short-sha>` comment.\n"},
+            lambda: self.write("README.md",
+                               "5. A merge needs an `/approve <short-sha>` comment.\n"))
+        self.assertEqual(findings, [])
+
+    def test_equality_traded_for_its_negation(self):
+        for old, new in (("self.assertEqual(1 + 1, 2)", "self.assertNotEqual(1 + 1, 3)"),
+                         ("self.assertIsInstance(1, int)", "self.assertIsNot(1, None)")):
+            with self.subTest(new):
+                base = BASE_TEST.replace("self.assertIsInstance(1, int)",
+                                         "self.assertIs(1, 1 + 0)")
+                if "IsNot" in new:
+                    old = "self.assertIs(1, 1 + 0)"
+                self.assertIn("weakened_assertion", self.flagged(old, new, base=base))
+
+
 class TestGitHardening(SabotageCase):
     def test_hostile_config_environment_and_odd_paths(self):
         marker = self.tmp / "ran"
