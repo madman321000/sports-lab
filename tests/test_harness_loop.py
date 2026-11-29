@@ -52,6 +52,16 @@ class RaisingModel:
         raise self.exc
 
 
+class _ClosingLedger(Ledger):
+    """A real ledger whose finish_run fails, as a locked or broken database would."""
+
+    def __init__(self, private: Path):
+        super().__init__(private / "other.db")
+
+    def finish_run(self, *args, **kwargs):
+        raise RuntimeError("database is locked")
+
+
 class LoopCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -233,6 +243,82 @@ class TestLoop(LoopCase):
         self.assertEqual(row["status"], "error")
         self.assertEqual(row["stop_reason"], "interrupted: KeyboardInterrupt")
         self.assertEqual(self.kinds()[-1], "session.end")
+
+    def test_interrupt_from_tool_kept_when_finish_fails(self):
+        # A tool handler closes the trace and is interrupted; finishing the trace then
+        # fails, but the caller still sees the interrupt and the ledger is finished.
+        trace = self.trace
+
+        def boom():
+            trace.close()
+            raise KeyboardInterrupt()
+
+        self.registry.register(Tool("boom", "Interrupt.", {}, boom))
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_with(FakeModel([call("boom", {})]))
+        row = self.ledger.get_run("run1")
+        self.assertEqual((row["status"], row["stop_reason"]),
+                         ("error", "interrupted: KeyboardInterrupt"))
+
+    def test_original_error_kept_when_ledger_finish_fails(self):
+        with self.assertRaises(KeyboardInterrupt):
+            run_session("t", RaisingModel(KeyboardInterrupt()), self.registry,
+                        Budget(max_steps=2, max_tokens=None, max_cost_usd=None,
+                               max_wall_s=None), self.trace, _ClosingLedger(self.private),
+                        "run1")
+        self.assertEqual(self.kinds()[-1], "session.end")
+
+    def test_trace_error_mid_loop_finishes_ledger_and_reraises(self):
+        model = FakeModel([call("list_dir", {"path": "."})])
+        original = self.trace.write
+
+        def failing_write(run_id, step, kind, data):
+            if kind == "tool.result":
+                raise OSError("disk full")
+            return original(run_id, step, kind, data)
+
+        self.trace.write = failing_write
+        with self.assertRaises(OSError):
+            self.run_with(model)
+        row = self.ledger.get_run("run1")
+        self.assertEqual((row["status"], row["stop_reason"]),
+                         ("error", "interrupted: OSError"))
+        self.assertEqual(self.kinds()[-1], "session.end")
+
+    def test_finish_errors_raise_when_no_error_in_flight(self):
+        ledger = _ClosingLedger(self.private)
+        with self.assertRaises(Exception):
+            run_session("t", FakeModel([answer("ok")]), self.registry,
+                        Budget(max_steps=2, max_tokens=None, max_cost_usd=None,
+                               max_wall_s=None), self.trace, ledger, "run1")
+
+    def test_secret_in_final_text_redacted_in_result(self):
+        model = FakeModel([answer(f"the key is {FAKE_GITHUB}")])
+        result = self.run_with(model)
+        self.assertNotIn(FAKE_GITHUB, result.final_text)
+        self.assertIn(REDACTED, result.final_text)
+        self.assertNotIn(FAKE_GITHUB, self.trace_path.read_text())
+
+    def test_registry_error_not_reported_as_model_error(self):
+        class BrokenRegistry(ToolRegistry):
+            def specs(self):
+                raise RuntimeError("registry bug")
+
+        with self.assertRaises(RuntimeError):
+            run_session("t", FakeModel([answer("ok")]), BrokenRegistry(),
+                        Budget(max_steps=2, max_tokens=None, max_cost_usd=None,
+                               max_wall_s=None), self.trace, self.ledger, "run1")
+        self.assertEqual(self.ledger.get_run("run1")["stop_reason"],
+                         "interrupted: RuntimeError")
+
+    def test_session_end_step_matches_charged_steps(self):
+        class BadModel:
+            def complete(self, messages, tool_specs):
+                return "not a response"
+
+        result = self.run_with(BadModel())
+        self.assertEqual(result.steps, 0)
+        self.assertEqual(self.events()[-1]["step"], 0)
 
     def test_trace_and_ledger_written(self):
         model = FakeModel([call("read_file", {"path": "notes.txt"}, tokens=7),
