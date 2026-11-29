@@ -11,12 +11,13 @@ set to mode 0700.
 random hex), valid for traces, the ledger, and a branch name.
 
 `create_session_worktree(repo, run_id, base="main", *, root=None)` creates branch
-`agent/<run-id>` at `base` and checks it out in a new worktree at `<root>/<run-id>`,
+`agent/<run-id>` at `base` and checks it out (with git hooks off) in a new worktree at `<root>/<run-id>`,
 where `root` defaults to `<repo-name>-worktrees/` beside the repository. The worktree
 must be outside any git working tree, and the branch and path must not exist yet.
 `remove_session_worktree(repo, run_id)` removes that worktree and keeps the branch
 for review. It refuses a worktree with uncommitted or untracked changes, and a branch
-checked out in the main worktree.
+checked out in the main worktree. Gitignored files in the worktree (caches, build
+output) are deleted with it, like `git worktree remove`.
 
 Git runs as an argv list with no shell, a timeout, and `GIT_*` variables removed from
 its environment, so a caller's `GIT_DIR` cannot point it at another repository. This
@@ -68,7 +69,7 @@ def ensure_private_layout(root: str | Path) -> Path:
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError(f"refusing a private directory entry that is not a directory: "
                              f"{path}")
-        os.chmod(path, 0o700, follow_symlinks=False)
+        os.chmod(path, 0o700)  # checked above to be a real directory, not a symlink
     return resolved
 
 
@@ -120,8 +121,11 @@ def create_session_worktree(repo: str | Path, run_id: str, base: str = "main", *
     if not isinstance(base, str) or not base or base.startswith("-"):
         raise ValueError("base must be a non-empty ref name that does not start with '-'")
     top = _toplevel(repo)
-    commit = _git(top, "rev-parse", "--verify", "--quiet", "--end-of-options",
-                  f"{base}^{{commit}}").strip()
+    try:
+        commit = _git(top, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                      f"{base}^{{commit}}").strip()
+    except WorkspaceError:
+        raise WorkspaceError(f"base is not a commit: {base!r}") from None
     root_path = Path(root) if root is not None else top.parent / f"{top.name}-worktrees"
     path = ensure_outside_git_repo(Path(root_path).expanduser() / run_id)
     if os.path.lexists(path):
@@ -130,7 +134,10 @@ def create_session_worktree(repo: str | Path, run_id: str, base: str = "main", *
     if _branch_exists(top, branch):
         raise WorkspaceError(f"branch already exists: {branch}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    _git(top, "worktree", "add", "--quiet", "-b", branch, str(path), commit)
+    # No hooks: with a relative core.hooksPath, a post-checkout hook would come from
+    # the checked-out base, which may hold agent-written code.
+    _git(top, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "-b",
+         branch, str(path), commit)
     return path
 
 
