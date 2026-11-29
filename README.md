@@ -29,7 +29,7 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 
 | Path | Purpose |
 |---|---|
-| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees), `__main__.py` (`smoke` and `run` commands), `evals.py` (eval tasks, deterministic graders, trials, reports) |
+| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees), `__main__.py` (`smoke` and `run` commands), `evals.py` (eval tasks, deterministic graders, trials, reports), `eval_compare.py` (baseline comparison, the stored baseline, hidden graders) |
 | `backend/` | FastAPI: auth, projections, Sleeper |
 | `frontend/` | Next.js app |
 | `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
@@ -98,6 +98,8 @@ Private material lives outside the repo, at the path in the environment variable
     traces/                   run traces
     ledger.db                 run ledger
     evals/<run-id>.json       eval reports
+    evals/baseline.json       the eval baseline (updated only by the owner)
+    graders/<task-id>.json    hidden grader specs (never readable by agents)
     notes/
       TRAINING_LOG.md
       METHODS.md
@@ -110,7 +112,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | Milestone | Status |
 |---|---|
 | M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`) |
-| M0b. Evals and verification gates | In progress: spec approved (`docs/specs/m0b-evals-and-gates.md`); modules built: `evals` |
+| M0b. Evals and verification gates | In progress: spec approved (`docs/specs/m0b-evals-and-gates.md`); modules built: `evals`, `eval-compare` |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
 | M3. Auth and frontend | Not started |
