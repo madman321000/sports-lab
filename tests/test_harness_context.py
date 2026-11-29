@@ -60,7 +60,8 @@ class TestContext(ContextCase):
 
     def test_no_private_dir_skips_methods(self):
         self.write_methods()
-        prompt = build_system_prompt(self.repo, None, "the task")
+        with mock.patch.dict(os.environ, {"SPORTS_LAB_PRIVATE_DIR": str(self.private)}):
+            prompt = build_system_prompt(self.repo, None, "the task")
         self.assertIn("Never work on main.", prompt)
         self.assertIn("the task", prompt)
         self.assertNotIn("method A: tried", prompt)
@@ -120,6 +121,16 @@ class TestContext(ContextCase):
         os.symlink(outside, self.private / "notes" / "METHODS.md")
         with self.assertRaises(ValueError):
             build_system_prompt(self.repo, self.private, "t")
+
+    def test_methods_symlink_error_names_the_private_dir(self):
+        os.symlink(self.root / "nowhere.md", self.private / "notes" / "METHODS.md")
+        with self.assertRaisesRegex(ValueError, str(self.private / "notes" / "METHODS.md")):
+            build_system_prompt(self.repo, self.private, "t")
+
+    def test_empty_methods_skipped(self):
+        self.write_methods("  \n\n")
+        prompt = build_system_prompt(self.repo, self.private, "t")
+        self.assertNotIn("Methods already tried", prompt)
 
     def test_notes_dir_symlink_refused(self):
         other = self.root / "other-notes"
