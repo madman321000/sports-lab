@@ -3,7 +3,8 @@
 `Ledger(db_path)` creates the `runs` table if needed. `start_run` adds a row with
 status "running"; `finish_run` sets the final status ("done", "budget", or "error"),
 the stop reason, step and token counts, and cost, exactly once. The task and stop
-reason are redacted like trace data before they are stored. Timestamps are UTC ISO
+reason are redacted like trace data (patterns and secret environment values) before
+they are stored; run ids and branches must be simple names that look like no secret. Timestamps are UTC ISO
 8601. The database file is set to mode 0600, and, like traces, must not be a symlink
 or live inside any git working tree (see `harness.trace.ensure_outside_git_repo`).
 """
@@ -12,17 +13,19 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from harness.trace import (IDENT_RE, ensure_outside_git_repo, make_private_parents,
-                           open_private, redact)
+from harness.trace import (IDENT_RE, ensure_outside_git_repo, has_secret,
+                           make_private_parents, open_private, redact, secret_env_values)
 
 FINAL_STATUSES = ("done", "budget", "error")
 _RUN_ID_RE = IDENT_RE
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 COLUMNS = ("run_id", "task", "branch", "started_at", "ended_at", "status", "stop_reason",
            "steps", "input_tokens", "output_tokens", "cost_usd")
 
@@ -50,8 +53,8 @@ def _iso(ts: float) -> str:
 def _check_run_id(run_id: Any) -> None:
     if not isinstance(run_id, str):
         raise TypeError("run_id must be a string")
-    if not _RUN_ID_RE.match(run_id):
-        raise ValueError(f"run_id must match {_RUN_ID_RE.pattern}: {run_id!r}")
+    if not _RUN_ID_RE.match(run_id) or has_secret(run_id):
+        raise ValueError(f"run_id must match {_RUN_ID_RE.pattern} and not look like a secret")
 
 
 def _check_count(name: str, value: Any) -> None:
@@ -65,6 +68,7 @@ class Ledger:
     def __init__(self, db_path: str | Path, *, clock: Callable[[], float] = time.time) -> None:
         self.path = ensure_outside_git_repo(db_path)
         self._clock = clock
+        self._extra = secret_env_values()
         make_private_parents(self.path)
         os.close(open_private(self.path, os.O_WRONLY))
         self._con = sqlite3.connect(self.path)
@@ -76,14 +80,16 @@ class Ledger:
         _check_run_id(run_id)
         if not isinstance(task, str):
             raise TypeError("task must be a string")
-        if not isinstance(branch, str) or not branch:
-            raise TypeError("branch must be a non-empty string")
+        if not isinstance(branch, str):
+            raise TypeError("branch must be a string")
+        if not _BRANCH_RE.match(branch) or has_secret(branch):
+            raise ValueError(f"branch must match {_BRANCH_RE.pattern} and not look like a secret")
         try:
             with self._con:
                 self._con.execute(
                     "INSERT INTO runs (run_id, task, branch, started_at, status) "
                     "VALUES (?, ?, ?, ?, 'running')",
-                    (run_id, redact(task), branch, _iso(self._clock())))
+                    (run_id, redact(task, self._extra), branch, _iso(self._clock())))
         except sqlite3.IntegrityError:
             raise ValueError(f"run already exists: {run_id!r}") from None
 
@@ -107,13 +113,15 @@ class Ledger:
         if row["status"] != "running":
             raise ValueError(f"run already finished: {run_id!r}")
         with self._con:
-            self._con.execute(
+            cur = self._con.execute(
                 "UPDATE runs SET ended_at = ?, status = ?, stop_reason = ?, steps = ?, "
                 "input_tokens = ?, output_tokens = ?, cost_usd = ? "
                 "WHERE run_id = ? AND status = 'running'",
                 (_iso(self._clock()), status,
-                 None if stop_reason is None else redact(stop_reason), steps, input_tokens,
+                 None if stop_reason is None else redact(stop_reason, self._extra), steps, input_tokens,
                  output_tokens, float(cost_usd), run_id))
+        if cur.rowcount != 1:
+            raise ValueError(f"run was finished by someone else: {run_id!r}")
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         if not isinstance(run_id, str):

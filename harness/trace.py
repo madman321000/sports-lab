@@ -2,22 +2,25 @@
 
 `TraceWriter(path)` appends one JSON object per line:
 `{"ts", "run_id", "step", "kind", "data"}`. `ts` is UTC ISO 8601; `run_id` and `kind`
-must be simple identifiers. Each event is flushed as soon as it is written, and lines
+must be simple identifiers that match no secret pattern. Each event is flushed as soon as it is written, and lines
 are ASCII-only JSON. The file is set to mode 0600 and any directories created for it
 to 0700. A path whose last component is a symlink is refused.
 
 Before writing, `data` is copied into plain JSON values and redacted:
 - strings matching the guard's secret patterns (imported from `scripts/guard.py`) are
-  replaced with `REDACTED`;
+  replaced with `REDACTED`, and so is a whole PEM private-key block, BEGIN to END;
 - values under a secret-named key are replaced whole. A key is secret-named when one
   of its words (split on `_`, `-`, and camelCase) is token, key, secret, password,
-  credential, or a plural of one, contains secret, password, or credential, or ends
+  credential, authorization, cookie, bearer, pat, passphrase, or a plural of one,
+  contains secret, password, or credential, or ends
   in token, apikey, authkey, accesskey, privatekey, or secretkey: `api_key`,
   `authToken`, `secrets`, `SECRETKEY`. Token counters (`input_tokens`, `max_tokens`,
   ...) are kept by name, and so are words that merely end in "key" (`monkey`);
 - the writer first replaces exact copies of values from environment variables named
   like secrets (`*_TOKEN`, `*_API_KEY`, ...), read when the writer is created, then
   applies the patterns.
+Containers that contain themselves become "[cycle]". Keys are turned into strings and
+redacted, so two keys that end up equal (`3` and `"3"`) keep only the later value.
 Redaction is pattern-based and can miss things, so traces stay in the private
 directory.
 
@@ -47,7 +50,9 @@ _GUARD = _REPO_ROOT / "scripts" / "guard.py"
 
 # Words that mark a key (or environment variable name) as secret.
 SECRET_KEY_WORDS = frozenset({"token", "tokens", "key", "keys", "secret", "secrets",
-                              "password", "passwords", "passwd", "credential", "credentials"})
+                              "password", "passwords", "passwd", "credential", "credentials",
+                              "authorization", "cookie", "cookies", "bearer", "pat", "pats",
+                              "passphrase", "passphrases"})
 _SECRET_KEY_PARTS = ("secret", "password", "passwd", "credential")
 _SECRET_KEY_SUFFIXES = ("token", "tokens", "apikey", "authkey", "accesskey", "privatekey",
                         "secretkey")
@@ -55,7 +60,8 @@ _SECRET_KEY_SUFFIXES = ("token", "tokens", "apikey", "authkey", "accesskey", "pr
 COUNTER_KEYS = frozenset({"tokens", "input_tokens", "output_tokens", "total_tokens",
                           "max_tokens", "prompt_tokens", "completion_tokens",
                           "cached_tokens"})
-# Run ids and event kinds: simple identifiers, so they never need redacting.
+# Run ids and event kinds: simple identifiers. Token-shaped ones are refused too
+# (`has_secret`), since they are written without redaction.
 IDENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _MIN_ENV_SECRET_LEN = 8
@@ -75,7 +81,16 @@ def _load_guard():
     return mod
 
 
-SECRET_PATTERNS: tuple[re.Pattern[str], ...] = tuple(rx for _, rx in _load_guard().SECRET_PATTERNS)
+_GUARD_PATTERNS = tuple(rx for _, rx in _load_guard().SECRET_PATTERNS)
+# A whole PEM private-key block (the guard's pattern matches only its first line).
+_PEM_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
+                        r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S)
+SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (_PEM_BLOCK, *_GUARD_PATTERNS)
+
+
+def has_secret(text: str) -> bool:
+    """True if any secret pattern matches somewhere in `text`."""
+    return any(rx.search(text) for rx in SECRET_PATTERNS)
 
 
 def ensure_outside_git_repo(path: str | Path) -> Path:
@@ -117,7 +132,7 @@ def _redact_text(text: str, extra: tuple[str, ...]) -> str:
     return text
 
 
-def _plain(value: Any, extra: tuple[str, ...], depth: int) -> Any:
+def _plain(value: Any, extra: tuple[str, ...], depth: int, path: frozenset[int]) -> Any:
     if depth > _MAX_DEPTH:
         return "[too deep]"
     if value is None or isinstance(value, (bool, int)):
@@ -126,16 +141,19 @@ def _plain(value: Any, extra: tuple[str, ...], depth: int) -> Any:
         return value if math.isfinite(value) else repr(value)
     if isinstance(value, str):
         return _redact_text(value, extra)
+    if id(value) in path:  # only containers reach here; strings and numbers returned above
+        return "[cycle]"
+    path = path | {id(value)}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         value = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
             key = _redact_text(str(k), extra)
-            out[key] = REDACTED if is_secret_key(key) else _plain(v, extra, depth + 1)
+            out[key] = REDACTED if is_secret_key(key) else _plain(v, extra, depth + 1, path)
         return out
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [_plain(v, extra, depth + 1) for v in value]
+        return [_plain(v, extra, depth + 1, path) for v in value]
     if isinstance(value, PurePath):
         return _redact_text(value.as_posix(), extra)
     return _redact_text(str(value), extra)
@@ -144,7 +162,7 @@ def _plain(value: Any, extra: tuple[str, ...], depth: int) -> Any:
 def redact(data: Any, extra_secrets: Iterable[str] = ()) -> Any:
     """A redacted copy of `data` made of plain JSON values. The input is not changed."""
     extra = tuple(sorted({s for s in extra_secrets if s}, key=len, reverse=True))
-    return _plain(data, extra, 0)
+    return _plain(data, extra, 0, frozenset())
 
 
 def secret_env_values(environ: dict[str, str] | None = None) -> tuple[str, ...]:
@@ -191,16 +209,16 @@ class TraceWriter:
             raise ValueError("trace writer is closed")
         if not isinstance(run_id, str):
             raise TypeError("run_id must be a string")
-        if not IDENT_RE.match(run_id):
-            raise ValueError(f"run_id must match {IDENT_RE.pattern}")
+        if not IDENT_RE.match(run_id) or has_secret(run_id):
+            raise ValueError(f"run_id must match {IDENT_RE.pattern} and not look like a secret")
         if step is not None and (isinstance(step, bool) or not isinstance(step, int)):
             raise TypeError("step must be an int or None")
         if step is not None and step < 0:
             raise ValueError("step must not be negative")
         if not isinstance(kind, str):
             raise TypeError("kind must be a string")
-        if not KIND_RE.match(kind):
-            raise ValueError(f"kind must match {KIND_RE.pattern}")
+        if not KIND_RE.match(kind) or has_secret(kind):
+            raise ValueError(f"kind must match {KIND_RE.pattern} and not look like a secret")
         if not isinstance(data, dict):
             raise TypeError("data must be a dict")
         event = {"ts": _iso(self._clock()), "run_id": run_id, "step": step, "kind": kind,
