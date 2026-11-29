@@ -1,0 +1,270 @@
+"""Tests for harness/trace.py and harness/ledger.py: JSONL traces, the SQLite run ledger,
+secret redaction, and refusing to write inside a git repository.
+
+Everything is written to temporary directories. The "secrets" below are fake strings
+built at run time so this file itself never contains one.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+from harness.ledger import Ledger  # noqa: E402
+from harness.llm import Usage  # noqa: E402
+from harness.trace import REDACTED, TraceWriter, ensure_outside_git_repo, redact  # noqa: E402
+
+# Fake secrets assembled at run time, shaped like the guard's patterns.
+FAKE_ANTHROPIC = "sk-ant-" + "a1B2" * 8
+FAKE_GITHUB = "ghp_" + "Z9y8" * 9
+FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+
+class FakeClock:
+    def __init__(self, now: float = 1_700_000_000.0):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TmpCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name).resolve()
+
+    def read_events(self, path: Path) -> list[dict]:
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+class TestTrace(TmpCase):
+    def test_trace_appends_jsonl(self):
+        path = self.tmp / "traces" / "run1.jsonl"
+        clock = FakeClock()
+        with TraceWriter(path, clock=clock) as tw:
+            tw.write("run1", 0, "start", {"task": "t"})
+            clock.now += 1.5
+            tw.write("run1", 1, "model", {"text": "hi", "tool_calls": []})
+            # Each event is flushed: it is on disk before the writer closes.
+            self.assertEqual(len(self.read_events(path)), 2)
+        with TraceWriter(path, clock=clock) as tw:  # reopening appends
+            tw.write("run1", 2, "end", {"status": "done"})
+        events = self.read_events(path)
+        self.assertEqual([e["kind"] for e in events], ["start", "model", "end"])
+        self.assertEqual([e["step"] for e in events], [0, 1, 2])
+        self.assertEqual(set(events[0]), {"ts", "run_id", "step", "kind", "data"})
+        self.assertEqual(events[0]["run_id"], "run1")
+        self.assertEqual(events[0]["ts"], "2023-11-14T22:13:20+00:00")
+        self.assertEqual(events[1]["ts"], "2023-11-14T22:13:21.500000+00:00")
+        self.assertEqual(events[1]["data"], {"text": "hi", "tool_calls": []})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_trace_serializes_dataclasses_and_odd_values(self):
+        @dataclass
+        class Thing:
+            name: str
+
+        path = self.tmp / "t.jsonl"
+        with TraceWriter(path) as tw:
+            tw.write("r", None, "misc", {"usage": Usage(1, 2, 0.5), "thing": Thing("x"),
+                                         "path": Path("a/b"), "tuple": (1, 2),
+                                         "nan": math.nan, "inf": math.inf, 3: "int key"})
+        data = self.read_events(path)[0]["data"]
+        self.assertEqual(data["usage"], {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5})
+        self.assertEqual(data["thing"], {"name": "x"})
+        self.assertEqual(data["path"], "a/b")
+        self.assertEqual(data["tuple"], [1, 2])
+        self.assertEqual(data["nan"], "nan")
+        self.assertEqual(data["inf"], "inf")
+        self.assertEqual(data["3"], "int key")
+        self.assertIsNone(self.read_events(path)[0]["step"])
+
+    def test_trace_rejects_bad_events(self):
+        with TraceWriter(self.tmp / "t.jsonl") as tw:
+            for args in (("", 0, "k", {}), ("r", -1, "k", {}), ("r", 1.0, "k", {}),
+                         ("r", True, "k", {}), ("r", 0, "", {}), (3, 0, "k", {}),
+                         ("r", 0, "k", "not a dict")):
+                with self.assertRaises((TypeError, ValueError), msg=args):
+                    tw.write(*args)
+        self.assertEqual((self.tmp / "t.jsonl").read_text(), "")
+
+    def test_trace_write_after_close_raises(self):
+        tw = TraceWriter(self.tmp / "t.jsonl")
+        tw.close()
+        with self.assertRaises(ValueError):
+            tw.write("r", 0, "k", {})
+
+    def test_trace_redacts_secrets(self):
+        path = self.tmp / "t.jsonl"
+        with TraceWriter(path) as tw:
+            tw.write("r", 0, "model", {
+                "text": f"use {FAKE_ANTHROPIC} now",
+                "nested": [{"out": f"token {FAKE_GITHUB}"}, f"aws {FAKE_AWS}"],
+                "api_key": "short",
+                "authToken": 12345,
+                "Password": {"inner": "x"},
+                "client_secret": None,
+                "input_tokens": 10, "max_tokens": 20, "keys_seen": 3, "monkey": "ok",
+            })
+        raw = path.read_text()
+        for secret in (FAKE_ANTHROPIC, FAKE_GITHUB, FAKE_AWS):
+            self.assertNotIn(secret, raw)
+        data = self.read_events(path)[0]["data"]
+        self.assertEqual(data["text"], f"use {REDACTED} now")
+        self.assertEqual(data["nested"][0]["out"], f"token {REDACTED}")
+        self.assertEqual(data["nested"][1], f"aws {REDACTED}")
+        for k in ("api_key", "authToken", "Password", "client_secret"):
+            self.assertEqual(data[k], REDACTED, k)
+        # Counters and ordinary words that merely contain "token" or "key" are kept.
+        self.assertEqual((data["input_tokens"], data["max_tokens"]), (10, 20))
+        self.assertEqual((data["keys_seen"], data["monkey"]), (3, "ok"))
+
+    def test_trace_redacts_secret_env_values(self):
+        fake = "plainvalue-" + "q" * 20  # matches no pattern; known only from the env
+        with mock.patch.dict(os.environ, {"SOME_SERVICE_TOKEN": fake, "HOME_DIR_X": "short"}):
+            path = self.tmp / "t.jsonl"
+            with TraceWriter(path) as tw:
+                tw.write("r", 0, "tool", {"output": f"echo {fake}"})
+        self.assertNotIn(fake, path.read_text())
+
+    def test_redact_does_not_mutate_input(self):
+        data = {"api_key": "x", "list": [f"{FAKE_AWS}"]}
+        out = redact(data)
+        self.assertEqual(data, {"api_key": "x", "list": [f"{FAKE_AWS}"]})
+        self.assertEqual(out, {"api_key": REDACTED, "list": [REDACTED]})
+
+
+class TestLedger(TmpCase):
+    def test_ledger_roundtrip(self):
+        clock = FakeClock()
+        db = self.tmp / "ledger.db"
+        with Ledger(db, clock=clock) as led:
+            led.start_run("run-1", task="fix the failing test", branch="agent/run-1")
+            row = led.get_run("run-1")
+            self.assertEqual(row["status"], "running")
+            self.assertEqual(row["started_at"], "2023-11-14T22:13:20+00:00")
+            self.assertIsNone(row["ended_at"])
+            clock.now += 60
+            led.finish_run("run-1", status="done", stop_reason=None, steps=3,
+                           input_tokens=100, output_tokens=40, cost_usd=0.25)
+        with Ledger(db, clock=clock) as led:  # persisted across connections
+            row = led.get_run("run-1")
+        self.assertEqual(row, {
+            "run_id": "run-1", "task": "fix the failing test", "branch": "agent/run-1",
+            "started_at": "2023-11-14T22:13:20+00:00", "ended_at": "2023-11-14T22:14:20+00:00",
+            "status": "done", "stop_reason": None, "steps": 3, "input_tokens": 100,
+            "output_tokens": 40, "cost_usd": 0.25,
+        })
+        self.assertEqual(stat.S_IMODE(db.stat().st_mode), 0o600)
+        with Ledger(db) as led:
+            self.assertIsNone(led.get_run("missing"))
+
+    def test_ledger_schema(self):
+        db = self.tmp / "ledger.db"
+        Ledger(db).close()
+        con = sqlite3.connect(db)
+        cols = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
+        con.close()
+        self.assertEqual(cols, ["run_id", "task", "branch", "started_at", "ended_at", "status",
+                                "stop_reason", "steps", "input_tokens", "output_tokens",
+                                "cost_usd"])
+
+    def test_ledger_lists_runs(self):
+        clock = FakeClock()
+        with Ledger(self.tmp / "ledger.db", clock=clock) as led:
+            self.assertEqual(led.list_runs(), [])
+            for i in range(3):
+                led.start_run(f"run-{i}", task=f"t{i}", branch=f"agent/run-{i}")
+                clock.now += 10
+            led.finish_run("run-1", status="budget", stop_reason="steps", steps=5,
+                           input_tokens=1, output_tokens=1, cost_usd=0.0)
+            runs = led.list_runs()
+            self.assertEqual([r["run_id"] for r in runs], ["run-0", "run-1", "run-2"])
+            self.assertEqual(runs[1]["status"], "budget")
+            self.assertEqual(runs[1]["stop_reason"], "steps")
+            self.assertEqual([r["run_id"] for r in led.list_runs(limit=2)], ["run-1", "run-2"])
+
+    def test_ledger_rejects_bad_input(self):
+        with Ledger(self.tmp / "ledger.db") as led:
+            led.start_run("run-1", task="t", branch="agent/run-1")
+            with self.assertRaises(ValueError):
+                led.start_run("run-1", task="t", branch="agent/run-1")  # duplicate
+            for bad_id in ("", "a b", "../x", "x" * 200, 5):
+                with self.assertRaises((TypeError, ValueError), msg=bad_id):
+                    led.start_run(bad_id, task="t", branch="b")
+            with self.assertRaises(KeyError):
+                led.finish_run("nope", status="done", stop_reason=None, steps=0,
+                               input_tokens=0, output_tokens=0, cost_usd=0.0)
+            good = dict(status="done", stop_reason=None, steps=1, input_tokens=1,
+                        output_tokens=1, cost_usd=0.1)
+            for bad in ({"status": "running"}, {"status": "weird"}, {"steps": -1},
+                        {"steps": 1.5}, {"input_tokens": True}, {"cost_usd": -1.0},
+                        {"cost_usd": math.nan}, {"stop_reason": 5}):
+                with self.assertRaises((TypeError, ValueError), msg=bad):
+                    led.finish_run("run-1", **{**good, **bad})
+            self.assertEqual(led.get_run("run-1")["status"], "running")
+            led.finish_run("run-1", **good)
+            with self.assertRaises(ValueError):
+                led.finish_run("run-1", **good)  # already finished
+            with self.assertRaises((TypeError, ValueError)):
+                led.list_runs(limit=0)
+
+
+class TestRefuseInsideRepo(TmpCase):
+    def _git_repo(self) -> Path:
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        return repo
+
+    def test_refuses_path_inside_repo(self):
+        repo = self._git_repo()
+        (repo / "sub").mkdir()
+        targets = [repo / "trace.jsonl", repo / "sub" / "deep" / "ledger.db",
+                   REPO_ROOT / "traces" / "x.jsonl", REPO_ROOT / "ledger.db"]
+        for target in targets:
+            with self.assertRaises(ValueError, msg=target):
+                TraceWriter(target)
+            with self.assertRaises(ValueError, msg=target):
+                Ledger(target)
+            with self.assertRaises(ValueError, msg=target):
+                ensure_outside_git_repo(target)
+        # Nothing was created inside either repo.
+        self.assertFalse((repo / "trace.jsonl").exists())
+        self.assertFalse((repo / "sub" / "deep").exists())
+        self.assertFalse((REPO_ROOT / "traces").exists())
+        self.assertFalse((REPO_ROOT / "ledger.db").exists())
+
+    def test_refuses_symlink_into_repo_and_worktree_file(self):
+        repo = self._git_repo()
+        link = self.tmp / "link"
+        os.symlink(repo, link)
+        with self.assertRaises(ValueError):
+            TraceWriter(link / "t.jsonl")
+        # A worktree has a `.git` file instead of a directory.
+        wt = self.tmp / "wt"
+        wt.mkdir()
+        (wt / ".git").write_text("gitdir: /elsewhere\n")
+        with self.assertRaises(ValueError):
+            Ledger(wt / "ledger.db")
+
+    def test_allows_path_outside_repo(self):
+        path = ensure_outside_git_repo(self.tmp / "private" / "traces" / "r.jsonl")
+        self.assertEqual(path, (self.tmp / "private" / "traces" / "r.jsonl").resolve())
+
+
+if __name__ == "__main__":
+    unittest.main()
