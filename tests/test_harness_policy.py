@@ -250,7 +250,8 @@ class TestCommands(PolicyCase):
 
     def test_git_prefix_must_name_safe_subcommand(self):
         for prefix in (("git",), ("/usr/bin/git",), ("git", "p"), ("git", "rebase"),
-                       ("git", "-p", "status")):
+                       ("git", "-p", "status"), ("git", "grep"), ("git", "mv"), ("git", "rm"),
+                       ("git", "checkout"), ("git", "restore"), ("git", "reset")):
             with self.assertRaises(ValueError, msg=prefix):
                 self.policy(command_allow=[prefix])
         p = self.policy(command_allow=[("git", "status"), ("git", "diff")])
@@ -270,7 +271,13 @@ class TestCommands(PolicyCase):
                      ["git", "bisect", "run", "curl", "x"],
                      ["git", "archive", "--remote=ssh://x/y", "HEAD"],
                      ["git", "maintenance", "run", "--task=prefetch"],
-                     ["git", "filter-branch", "--tree-filter", "x"]):
+                     ["git", "filter-branch", "--tree-filter", "x"],
+                     ["git", "grep", "-Ocurl", "x"], ["git", "grep", "-iOsh", "x"],
+                     ["git", "grep", "-O", "sh", "x"], ["git", "grep", "--open=sh", "x"],
+                     ["git", "grep", "--open-files-in-pager=python3", "x"],
+                     ["git", "log", "-1", "--format=x", "--output=.githooks/pre-commit"],
+                     ["git", "show", "--output", "x"], ["git", "diff", "--output=x"],
+                     ["git", "diff", "--no-index", "/abs/a", "b"]):
             self.assertDenied(p.check_command(argv))
         self.assertAllowed(p.check_command(["git", "rebase", "main"]))  # approved by callback
         self.assertAllowed(p.check_command(["git", "cherry-pick", "-x", "abc123"]))

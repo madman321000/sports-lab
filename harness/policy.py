@@ -31,9 +31,12 @@ A git prefix must name a subcommand from `SAFE_GIT_SUBCOMMANDS`, such as
 
 Known limits: this is an allowlist, not a sandbox. An allowed command can still read
 or write anything the user can, or use the network (`python3 -m pip install` under a
-("python3",) prefix); path rules cover only the built-in file tools. git reads the
-user's own config, so an alias or config setting there can run other commands when a
-callback approves an unlisted git command. Checks
+("python3",) prefix); path rules cover only the built-in file tools. That holds for
+git too: allowlisted subcommands that update the working tree (`switch`, `merge`,
+`stash`, `cherry-pick`, `revert`) can change any tracked file, protected paths
+included, and options such as `commit -F` can read files outside the workspace. git
+also reads the user's own config, so settings there (`gpg.program`, `diff.external`,
+`core.fsmonitor`, `core.pager`, aliases) can run other commands from any git command. Checks
 happen before the action, so a process changing symlinks in between could race them,
 and hard links are not detected.
 """
@@ -71,11 +74,13 @@ NEVER_GIT_WORDS = frozenset({
     "difftool", "mergetool", "bisect", "maintenance", "filter-branch", "filter-repo",
     "instaweb", "web--browse",
 })
-# The only git subcommands a command allowlist entry may name.
+# The only git subcommands a command allowlist entry may name. Left out on purpose:
+# `grep` (-O runs a program), and `mv`, `rm`, `checkout`, `restore`, `reset`, which
+# rewrite chosen paths directly.
 SAFE_GIT_SUBCOMMANDS = frozenset({
-    "status", "diff", "log", "show", "add", "commit", "restore", "switch", "checkout",
-    "branch", "rev-parse", "ls-files", "ls-tree", "cat-file", "grep", "blame", "stash",
-    "rm", "mv", "reset", "tag", "merge", "cherry-pick", "revert", "describe", "shortlog",
+    "status", "diff", "log", "show", "add", "commit", "switch", "branch", "rev-parse",
+    "ls-files", "ls-tree", "cat-file", "blame", "stash", "tag", "merge", "cherry-pick",
+    "revert", "describe", "shortlog",
 })
 # git options that override config, switch repositories or directories, reach a remote,
 # or swap in other executables. Matched as `opt` or `opt=value` anywhere in argv, not
@@ -83,7 +88,7 @@ SAFE_GIT_SUBCOMMANDS = frozenset({
 # and `git log -C` are denied too.
 NEVER_GIT_OPTIONS = ("-c", "-C", "--config-env", "--exec-path", "--git-dir", "--work-tree",
                      "--namespace", "--super-prefix", "--upload-pack", "--receive-pack",
-                     "--remote", "--extcmd", "--tool")
+                     "--remote", "--extcmd", "--tool", "--output", "--no-index")
 # git subcommands where `-n` means "skip hooks".
 _GIT_NO_VERIFY_N = frozenset({"commit", "merge", "am"})
 
@@ -170,6 +175,12 @@ def _is_no_verify(arg: str) -> bool:
     return len(name) >= len("--no-v") and "--no-verify".startswith(name)
 
 
+def _is_open_in_pager(arg: str) -> bool:
+    """`--open-files-in-pager` or an abbreviation of it (at least `--open`)."""
+    name = arg.split("=", 1)[0]
+    return len(name) >= len("--open") and "--open-files-in-pager".startswith(name)
+
+
 def _never_command(argv: list[str]) -> str | None:
     exe = os.path.basename(argv[0]).casefold()
     if exe in NEVER_EXECUTABLES:
@@ -186,6 +197,9 @@ def _never_command(argv: list[str]) -> str | None:
         if _GIT_NO_VERIFY_N & set(args) and any(
                 a.startswith("-") and not a.startswith("--") and "n" in a[1:] for a in args):
             return "git -n (skip hooks) is never allowed"
+        if any(_is_open_in_pager(a) for a in args) or ("grep" in args and any(
+                a.startswith("-") and not a.startswith("--") and "O" in a[1:] for a in args)):
+            return "git grep --open-files-in-pager is never allowed"
         if "rebase" in args and any(
                 a.startswith("--exec") or (a.startswith("-") and not a.startswith("--")
                                            and "x" in a[1:]) for a in args):
