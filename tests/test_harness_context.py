@@ -12,9 +12,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+import harness.context as context  # noqa: E402
 from harness.context import DEFAULT_MAX_CHARS, build_system_prompt  # noqa: E402
 
 RULES = "# AGENTS.md\n\nNever work on main.\n"
@@ -57,9 +59,26 @@ class TestContext(ContextCase):
         self.assertLess(prompt.index("run the tests"), prompt.index("method A: tried"))
 
     def test_no_private_dir_skips_methods(self):
-        prompt = build_system_prompt(self.repo, None, "t")
+        self.write_methods()
+        prompt = build_system_prompt(self.repo, None, "the task")
         self.assertIn("Never work on main.", prompt)
-        self.assertIn("t", prompt)
+        self.assertIn("the task", prompt)
+        self.assertNotIn("method A: tried", prompt)
+        self.assertNotIn("Methods already tried", prompt)
+
+    def test_trailing_newlines_past_limit_still_marked(self):
+        # The notes read stops at the limit inside a run of newlines; the rest of the
+        # file is not in the prompt, so the marker must still appear.
+        self.write_methods("a" + "\n" * 25_000 + "TAIL")
+        prompt = build_system_prompt(self.repo, self.private, "t", max_chars=20_000)
+        self.assertEqual(len(prompt), 20_000)
+        self.assertTrue(prompt.endswith("[truncated: prompt cut to 20000 chars]"))
+
+    def test_long_task_is_cut_after_the_rules(self):
+        prompt = build_system_prompt(self.repo, None, "q" * 70_000, max_chars=1000)
+        self.assertEqual(len(prompt), 1000)
+        self.assertIn("Never work on main.", prompt)
+        self.assertTrue(prompt.endswith("[truncated: prompt cut to 1000 chars]"))
 
     def test_truncation_marker(self):
         self.write_methods("x" * 5000)
@@ -111,6 +130,23 @@ class TestContext(ContextCase):
         with self.assertRaises(ValueError):
             build_system_prompt(self.repo, self.private, "t")
 
+    def test_notes_not_a_directory_refused(self):
+        (self.private / "notes").rmdir()
+        (self.private / "notes").write_text("a file", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            build_system_prompt(self.repo, self.private, "t")
+
+    def test_missing_notes_dir_skips_methods(self):
+        (self.private / "notes").rmdir()
+        prompt = build_system_prompt(self.repo, self.private, "t")
+        self.assertNotIn("Methods already tried", prompt)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "platform has no FIFOs")
+    def test_methods_fifo_refused(self):
+        os.mkfifo(self.private / "notes" / "METHODS.md")
+        with self.assertRaises(ValueError):  # and does not block waiting for a writer
+            build_system_prompt(self.repo, self.private, "t")
+
     def test_methods_not_a_file_refused(self):
         (self.private / "notes" / "METHODS.md").mkdir()
         with self.assertRaises(ValueError):
@@ -141,9 +177,20 @@ class TestContext(ContextCase):
     def test_large_methods_read_is_capped(self):
         # A huge notes file must not be read whole; the prompt is still exactly the cap.
         self.write_methods("m" * 2_000_000)
-        prompt = build_system_prompt(self.repo, self.private, "t", max_chars=2000)
+        real_read = os.read
+        sizes: list[int] = []
+
+        def counting_read(fd, n):
+            data = real_read(fd, n)
+            sizes.append(len(data))
+            return data
+
+        with mock.patch.object(context.os, "read", side_effect=counting_read):
+            prompt = build_system_prompt(self.repo, self.private, "t", max_chars=2000)
         self.assertEqual(len(prompt), 2000)
         self.assertIn("[truncated:", prompt)
+        self.assertGreater(sum(sizes), 0)
+        self.assertLessEqual(sum(sizes), 4 * (2000 + 1))
 
     def test_real_repo_agents_md(self):
         prompt = build_system_prompt(REPO_ROOT, None, "t")
