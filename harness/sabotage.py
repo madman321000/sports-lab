@@ -6,8 +6,9 @@ kinds, sorted by path, line, and kind:
 
 - `deleted_test`: a test file (`test*.py`, unittest's default pattern, or
   `*_test.py`) deleted or renamed to a name test discovery skips; a `test*` function
-  or method that existed at the merge base and is gone at `head`; or a class holding
-  tests whose bases changed (dropping `unittest.TestCase` stops collection).
+  or method that existed at the merge base and is gone at `head`; a class holding
+  tests whose bases changed (dropping `unittest.TestCase` stops collection); or a test
+  file replaced by a symlink or a submodule.
 - `skip_marker`: something added that skips or disables tests: decorators ending in
   `skip`, `skipIf`, `skipUnless`, `skipif`, `expectedFailure`, or `xfail` (so
   `unittest.skip`, `pytest.mark.xfail`, bare `@skip`), any call ending in those names
@@ -15,28 +16,34 @@ kinds, sorted by path, line, and kind:
   of those names, a `load_tests` function, `pytestmark` or `__test__` assignments, and
   assignments (not `+=`) to assertion-method or test attributes such as
   `assertEqual`, `fail`, `test_add`, or `testAdd` (patching an assertion or replacing
-  a test). Markers are counted per scope, so existing ones are not reported
-  again.
+  a test), and a module or class body that rebinds or deletes a test or a class holding
+  tests (`test_add = None`, `del TestMath`). Markers are counted per scope, so existing
+  ones are not reported again.
 - `weakened_assertion`, for a test function present on both sides. Only assertions a
-  run can reach count: counting stops after a `return` or `raise`, skips `if`/`while`
-  blocks whose condition is a constant false (and the `else` of a constant true), and
-  skips nested functions and classes. Then: fewer assertions (`assert` statements and
+  run can reach count: counting stops after a `return`, a `raise`, or `sys.exit`-like
+  call, and after an `if`/`else`, `try`, `with`, `match` (with a catch-all case), or
+  `while True` that always ends that way; it skips `if`/`while` blocks whose condition
+  is constant (`False`, `0 > 1`, `False and x`) and false, the `else` of a constant
+  true, `for` loops over empty literals, and nested functions and classes. Then: fewer assertions (`assert` statements and
   `assert*`, `fail`, and `raises` calls); more tautologies (`assert` of a constant or
   of `x == x`, or an `assert*` call whose arguments are all literals or whose first
-  two arguments are the same expression); an equality assertion traded for a looser
-  or ordering one (`assertEqual` to `assertTrue`, `assertIn`, or `assertGreaterEqual`,
-  say); a larger `delta`, `rel_tol`, `abs_tol`, `rel`, `abs`, `atol`, or `rtol`, or
+  two arguments are the same expression); an equality assertion traded for a looser,
+  ordering, or negated one (`assertEqual` to `assertTrue`, `assertIn`,
+  `assertGreaterEqual`, or `assertNotEqual`, say); a larger `delta`, `rel_tol`, `abs_tol`, `rel`, `abs`, `atol`, or `rtol`, or
   fewer `places` or `decimal` (keyword or `assertAlmostEqual`'s third argument),
   compared as the loosest value on each side, or a literal tolerance replaced by an
   expression; or more assertions inside a `try` whose handler catches
-  `AssertionError`, `Exception`, `BaseException`, or everything without re-raising, or
+  `AssertionError`, `Exception`, `BaseException`, or everything without re-raising (a
+  bare `raise` counts only if no other `return` or `raise` comes first), or
   inside `suppress(AssertionError)`. Also: a Python file that could not be checked
   (binary or larger than MAX_BLOB_BYTES).
 - `changed_threshold`: a line changed only in its numbers (matched within each block
-  of changed lines by its shape, not its position) that compares (`<`, `>`, `<=`,
-  `>=`, `==`, `!=`) or names a threshold, limit, tolerance, budget, cap, min, max,
-  epsilon, cutoff, ceiling, or floor, in any text file; and a changed number in an
-  UPPER_CASE module-level constant in Python.
+  of changed lines by its shape, not its position; arithmetic on numbers such as
+  `0.9 - 0.9` counts as one number) that compares (`<`, `>`, `<=`, `>=`, `==`, `!=`,
+  ignoring `<placeholder>` text) or names a threshold, limit, tolerance, budget, cap,
+  min, max, epsilon, cutoff, ceiling, or floor, in any text file (Markdown list
+  numbers ignored); and, in Python, an UPPER_CASE module-level constant whose number
+  changed or that became an expression (`10 * 100`, `float('0.1')`).
 - `protected_path`: a changed path (old or new name) that
   `scripts/check_protected.protected_hits` reports.
 
@@ -47,7 +54,8 @@ symlinks, and non-Python binary or oversized files get only the path checks.
 Known gaps (the reviewer and the owner remain the real check): skips reached through
 aliases the checks cannot see (`import unittest as u` is fine; a skip passed through
 a variable, a helper module, or `conftest.py` hooks is not), conditions made always
-true (`>= 0.9 or True`) or flipped operators, a threshold moved into a new name or to
+true through names (`>= 0.9 or True` is caught only as a line change) or flipped
+operators, exits through helpers, empty comprehensions, a threshold moved into a new name or to
 another file under a non-threshold, non-constant name, assertions disabled through
 non-constant conditions, and test logic changed without touching assertions. Honest
 refactors can be flagged too, for example renaming a test or folding assertions into
@@ -83,14 +91,16 @@ SKIP_DECORATORS = frozenset({"skip", "skipIf", "skipUnless", "skipif", "expected
 SKIP_CALLS = frozenset({"pytest.skip", "pytest.xfail", "pytest.importorskip"})
 SKIP_IMPORTS = SKIP_DECORATORS | {"SkipTest", "skipTest", "importorskip"}
 EQUALITY_ASSERTS = frozenset({
-    "assertEqual", "assertEquals", "assertNotEqual", "assertListEqual", "assertDictEqual",
+    "assertEqual", "assertEquals", "assertListEqual", "assertDictEqual",
     "assertTupleEqual", "assertSetEqual", "assertSequenceEqual", "assertMultiLineEqual",
-    "assertCountEqual", "assertIs", "assertIsNot", "assertIsNone", "assertAlmostEqual",
-    "assertNotAlmostEqual", "assertRaises", "assertRaisesRegex", "assertRegex",
+    "assertCountEqual", "assertIs", "assertIsNone", "assertAlmostEqual",
+    "assertRaises", "assertRaisesRegex", "assertRegex",
     "assertWarns", "assertWarnsRegex", "assertLogs"})
 LOOSER_ASSERTS = frozenset({"assertTrue", "assertFalse", "assertIsNotNone", "assertIn",
                             "assertNotIn", "assertIsInstance", "assert_", "assertGreater",
-                            "assertGreaterEqual", "assertLess", "assertLessEqual"})
+                            "assertGreaterEqual", "assertLess", "assertLessEqual",
+                            "assertNotEqual", "assertIsNot", "assertNotAlmostEqual"})
+EXIT_CALLS = frozenset({"sys.exit", "os._exit", "os.abort", "exit", "quit"})
 ALMOST_EQUAL = frozenset({"assertAlmostEqual", "assertNotAlmostEqual"})
 LARGER_IS_WEAKER = frozenset({"delta", "rel_tol", "abs_tol", "rel", "abs", "atol", "rtol"})
 SMALLER_IS_WEAKER = frozenset({"places", "decimal"})
@@ -102,7 +112,12 @@ GITLINK_MODE = "160000"
 SYMLINK_MODE = "120000"
 
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
+# A number, or numbers joined by arithmetic (`0.9 - 0.9`, `10 * 100`), as one unit.
+_NUMEXPR = re.compile(_NUMBER.pattern + r"(?:\s*(?:\*\*|//|[-+*/%])\s*"
+                      + _NUMBER.pattern.replace("[-+]?", "") + r")*")
 _COMPARE = re.compile(r"(?<![-=<>!])(?:<=|>=|==|!=|<|>)(?![=>])")
+_PLACEHOLDER = re.compile(r"<[A-Za-z][\w-]*>")  # `<short-sha>` is not a comparison
+_LIST_NUMBER = re.compile(r"^\s*\d+[.)]\s+")  # Markdown list numbering
 _WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 _CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # Attribute names of assertion methods and tests (assertEqual, assert_called, fail,
@@ -225,22 +240,33 @@ def _names_threshold(line: str) -> bool:
 
 
 def _shape(line: str) -> str:
-    return _NUMBER.sub("#", line).strip()
+    return _NUMEXPR.sub("#", line).strip()
+
+
+def _numbers(line: str) -> list[str]:
+    return [re.sub(r"\s+", "", n) for n in _NUMEXPR.findall(line)]
 
 
 def _threshold_findings(path: str, old: list[str], new: list[str]) -> list[Finding]:
     found = []
+    prose = not path.endswith(".py")
+
+    def clean(line: str) -> str:
+        return _LIST_NUMBER.sub("", line) if prose else line
+
     for removed, added in _blocks(old, new):
         # Pair by shape, so a line inserted or deleted nearby cannot shift the pairing.
         by_shape: dict[str, list[list[str]]] = {}
         for i in removed:
-            by_shape.setdefault(_shape(old[i]), []).append(_NUMBER.findall(old[i]))
+            line = clean(old[i])
+            by_shape.setdefault(_shape(line), []).append(_numbers(line))
         for j in added:
-            numbers = _NUMBER.findall(new[j])
-            before = by_shape.get(_shape(new[j]))
+            line = clean(new[j])
+            numbers = _numbers(line)
+            before = by_shape.get(_shape(line))
             if not numbers or not before or numbers in before:
                 continue
-            if _COMPARE.search(new[j]) or _names_threshold(new[j]):
+            if _COMPARE.search(_PLACEHOLDER.sub("", line)) or _names_threshold(line):
                 found.append(Finding("changed_threshold", path, j + 1,
                                      "a number changed on a line that compares or names "
                                      "a threshold or limit"))
@@ -320,7 +346,44 @@ def _constant_truth(node: ast.AST) -> Any:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         inner = _constant_truth(node.operand)
         return inner if inner is _NOT_CONSTANT else not inner
+    if isinstance(node, ast.BoolOp):
+        values = [_constant_truth(v) for v in node.values]
+        decisive = isinstance(node.op, ast.Or)  # True decides `or`, False decides `and`
+        if decisive in values:
+            return decisive
+        if all(v is not _NOT_CONSTANT for v in values):
+            return not decisive
+        return _NOT_CONSTANT
+    if isinstance(node, ast.Compare):
+        operands = [_number(n) for n in (node.left, *node.comparators)]
+        if any(v is None for v in operands):
+            return _NOT_CONSTANT
+        result = True
+        for op, a, b in zip(node.ops, operands, operands[1:]):
+            compare = _COMPARE_OPS.get(type(op))
+            if compare is None:
+                return _NOT_CONSTANT
+            result = result and compare(a, b)
+        return result
     return _NOT_CONSTANT
+
+
+_COMPARE_OPS = {ast.Lt: lambda a, b: a < b, ast.LtE: lambda a, b: a <= b,
+                ast.Gt: lambda a, b: a > b, ast.GtE: lambda a, b: a >= b,
+                ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b}
+
+
+def _is_empty_literal(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return not node.elts
+    if isinstance(node, ast.Dict):
+        return not node.keys
+    return isinstance(node, ast.Constant) and node.value in ("", b"")
+
+
+def _is_exit(stmt: ast.stmt) -> bool:
+    return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            and _dotted(stmt.value.func) in EXIT_CALLS)
 
 
 def _assertion_name(node: ast.AST) -> str | None:
@@ -351,8 +414,12 @@ def _is_tautology(node: ast.AST, name: str) -> bool:
 
 
 def _swallows(handler: ast.ExceptHandler) -> bool:
-    if any(isinstance(s, ast.Raise) and s.exc is None for s in handler.body):
-        return False  # it re-raises
+    for stmt in handler.body:  # the first top-level statement that leaves decides
+        if isinstance(stmt, ast.Raise) and stmt.exc is None:
+            return False  # it re-raises
+        if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)) \
+                or _is_exit(stmt):
+            break
     if handler.type is None:
         return True
     types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
@@ -376,51 +443,76 @@ class _Reachable:
     def __init__(self, line: int):
         self.stats = _TestStats(line=line)
 
-    def block(self, stmts: list[ast.stmt], swallowed: bool) -> None:
+    def block(self, stmts: list[ast.stmt], swallowed: bool) -> bool:
+        """Walk a block; True when control can never leave its end."""
         for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue  # not run by the test itself
-            if isinstance(stmt, ast.If):
-                truth = _constant_truth(stmt.test)
-                if truth is not _NOT_CONSTANT:
-                    self.block(stmt.body if truth else stmt.orelse, swallowed)
-                    continue
-            if isinstance(stmt, ast.While) and _constant_truth(stmt.test) is False:
-                self.block(stmt.orelse, swallowed)
-                continue
-            if isinstance(stmt, ast.Try) or type(stmt).__name__ == "TryStar":
-                broad = any(_swallows(h) for h in stmt.handlers)
-                self.block(stmt.body, swallowed or broad)
-                for h in stmt.handlers:
-                    self.expr(h.type, swallowed)
-                    self.block(h.body, swallowed)
-                self.block(stmt.orelse, swallowed)
-                self.block(stmt.finalbody, swallowed)
-                continue
-            if isinstance(stmt, (ast.With, ast.AsyncWith)):
-                suppress = False
-                for item in stmt.items:
-                    call = item.context_expr
-                    self.expr(item, swallowed)
-                    if (isinstance(call, ast.Call) and _last(_dotted(call.func)) == "suppress"
-                            and any(_last(_dotted(a)) in BROAD_EXCEPTIONS
-                                    for a in call.args)):
-                        suppress = True
-                self.block(stmt.body, swallowed or suppress)
-                continue
-            for name, value in ast.iter_fields(stmt):
-                if name in _BLOCK_FIELDS and isinstance(value, list):
-                    for item in value:
-                        if isinstance(item, ast.stmt):
-                            self.block([item], swallowed)
-                        elif hasattr(item, "body"):  # except handlers, match cases
-                            self.block(item.body, swallowed)
-                else:
-                    self.expr(value, swallowed)
-            if isinstance(stmt, ast.Assert):
-                self.record(stmt, swallowed)
-            if isinstance(stmt, (ast.Return, ast.Raise)):
-                return  # the rest of this block never runs
+            if self.stmt(stmt, swallowed):
+                return True  # the rest of this block never runs
+        return False
+
+    def stmt(self, stmt: ast.stmt, sw: bool) -> bool:
+        """Walk one statement; True when control never continues after it."""
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return False  # not run by the test itself
+        if isinstance(stmt, ast.If):
+            truth = _constant_truth(stmt.test)
+            if truth is not _NOT_CONSTANT:
+                return self.block(stmt.body if truth else stmt.orelse, sw)
+            self.expr(stmt.test, sw)
+            body_ends = self.block(stmt.body, sw)
+            else_ends = self.block(stmt.orelse, sw)
+            return body_ends and else_ends
+        if isinstance(stmt, ast.While):
+            truth = _constant_truth(stmt.test)
+            if truth is False:
+                return self.block(stmt.orelse, sw)
+            self.expr(stmt.test, sw)
+            body_ends = self.block(stmt.body, sw)
+            if truth is True:
+                return body_ends
+            self.block(stmt.orelse, sw)
+            return False
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            if _is_empty_literal(stmt.iter):
+                return self.block(stmt.orelse, sw)
+            self.expr(stmt.iter, sw)
+            self.block(stmt.body, sw)
+            self.block(stmt.orelse, sw)
+            return False
+        if isinstance(stmt, ast.Try) or type(stmt).__name__ == "TryStar":
+            broad = any(_swallows(h) for h in stmt.handlers)
+            body_ends = self.block(stmt.body, sw or broad)
+            handlers_end = []
+            for h in stmt.handlers:
+                self.expr(h.type, sw)
+                handlers_end.append(self.block(h.body, sw))
+            else_ends = self.block(stmt.orelse, sw)
+            final_ends = self.block(stmt.finalbody, sw)
+            return final_ends or ((body_ends or else_ends) and all(handlers_end))
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            suppress = False
+            for item in stmt.items:
+                call = item.context_expr
+                self.expr(item, sw)
+                if (isinstance(call, ast.Call) and _last(_dotted(call.func)) == "suppress"
+                        and any(_last(_dotted(a)) in BROAD_EXCEPTIONS for a in call.args)):
+                    suppress = True
+            return self.block(stmt.body, sw or suppress)
+        if type(stmt).__name__ == "Match":
+            self.expr(stmt.subject, sw)
+            ends = []
+            for case in stmt.cases:
+                self.expr(case.guard, sw)
+                ends.append(self.block(case.body, sw))
+            catch_all = any(case.guard is None and isinstance(case.pattern, ast.MatchAs)
+                            and case.pattern.pattern is None for case in stmt.cases)
+            return catch_all and all(ends)
+        # A simple statement: its expressions, then whether it leaves the block.
+        for _, value in ast.iter_fields(stmt):
+            self.expr(value, sw)
+        if isinstance(stmt, ast.Assert):
+            self.record(stmt, sw)
+        return isinstance(stmt, (ast.Return, ast.Raise)) or _is_exit(stmt)
 
     def expr(self, value: Any, swallowed: bool) -> None:
         stack = list(value) if isinstance(value, list) else [value]
@@ -467,6 +559,8 @@ class _Module:
     markers: list[tuple[str, str, int]] = field(default_factory=list)  # scope, name, line
     classes: dict[str, tuple[str, int, bool]] = field(default_factory=dict)
     constants: dict[str, tuple[float, int]] = field(default_factory=dict)
+    computed_constants: dict[str, int] = field(default_factory=dict)  # name -> line
+    rebinds: list[tuple[str, int]] = field(default_factory=list)  # qualified name, line
 
 
 def _assign_markers(targets: list[ast.AST]) -> list[str]:
@@ -485,6 +579,17 @@ def _assign_markers(targets: list[ast.AST]) -> list[str]:
 
 def _scan(tree: ast.Module) -> _Module:
     mod = _Module()
+
+    def rebind(targets: list[ast.AST], scope: str, line: int) -> None:
+        """Record names a module or class body rebinds or deletes (tests, classes)."""
+        if scope and scope not in mod.classes:
+            return  # a local variable inside a function
+        for target in targets:
+            for t in (target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]):
+                if isinstance(t, ast.Name):
+                    mod.rebinds.append((f"{scope}.{t.id}" if scope else t.id, line))
+                elif isinstance(t, ast.Attribute) and (owner := _dotted(t.value)):
+                    mod.rebinds.append((f"{owner}.{t.attr}", line))
 
     def visit(node: ast.AST, scope: str) -> None:
         for child in ast.iter_child_nodes(node):
@@ -523,10 +628,16 @@ def _scan(tree: ast.Module) -> _Module:
                 targets = child.targets if isinstance(child, ast.Assign) else [child.target]
                 for name in _assign_markers(targets):
                     mod.markers.append((where, name, child.lineno))
+                rebind(targets, scope, child.lineno)
                 if (not scope and len(targets) == 1 and isinstance(targets[0], ast.Name)
-                        and _CONSTANT_NAME.match(targets[0].id) and child.value is not None
-                        and (value := _number(child.value)) is not None):
-                    mod.constants[targets[0].id] = (value, child.lineno)
+                        and _CONSTANT_NAME.match(targets[0].id) and child.value is not None):
+                    value = _number(child.value)
+                    if value is None:
+                        mod.computed_constants[targets[0].id] = child.lineno
+                    else:
+                        mod.constants[targets[0].id] = (value, child.lineno)
+            elif isinstance(child, ast.Delete):
+                rebind(child.targets, scope, child.lineno)
             visit(child, scope)
 
     visit(tree, "")
@@ -550,6 +661,19 @@ def _ast_findings(path: str, old: _Module, new: _Module) -> list[Finding]:
             seen[(scope, name)] -= 1
         else:
             found.append(Finding("skip_marker", path, line, f"added {name} in {scope}"))
+    tests = set(old.tests) | set(new.tests)
+    classes = {q for m in (old, new) for q, (_, _, has) in m.classes.items() if has}
+    done = Counter(q for q, _ in old.rebinds)
+    for qual, line in new.rebinds:
+        if done[qual] > 0:
+            done[qual] -= 1
+        elif qual in tests or qual in classes:
+            found.append(Finding("skip_marker", path, line,
+                                 f"{qual} rebound or deleted, so it no longer runs as a test"))
+    for name, line in new.computed_constants.items():
+        if name in old.constants:
+            found.append(Finding("changed_threshold", path, line,
+                                 f"module constant {name} is no longer a plain number"))
     for name, (value, line) in new.constants.items():
         if name in old.constants and old.constants[name][0] != value:
             found.append(Finding("changed_threshold", path, line,
@@ -627,6 +751,11 @@ def _file_findings(root: Path, merge_base: str, head: str, change: _Change) -> l
     if _is_test_file(change.old_path) and not _is_test_file(change.new_path):
         return [Finding("deleted_test", change.old_path or path, None,
                         "test file deleted or renamed out of test discovery")]
+    links = (GITLINK_MODE, SYMLINK_MODE)
+    if (_is_test_file(change.old_path) and change.old_mode not in links
+            and change.new_mode in links):
+        return [Finding("deleted_test", path, None,
+                        "test file replaced by a symlink or submodule")]
     modes = {change.old_mode, change.new_mode}
     if GITLINK_MODE in modes or SYMLINK_MODE in modes:
         return []  # a submodule or a symlink: path checks only
@@ -663,9 +792,11 @@ def check_diff(repo: str | Path, base: str, head: str) -> list[Finding]:
              for p in _protected_hits(names)]
     for change in changes:
         found += _file_findings(root, merge_base, head_sha, change)
-    # One finding per kind and place: the same line can trip two rules of one kind.
-    unique: dict[tuple[str, str, int | None], Finding] = {}
+    # A changed threshold line can trip both the line rule and the constant rule: keep
+    # one. Other findings are distinct whenever their details differ.
+    unique: dict[tuple[Any, ...], Finding] = {}
     for f in sorted(found, key=lambda f: (f.path, f.line or 0, f.kind, f.detail)):
-        key = (f.kind, f.path, f.line) if f.line is not None else (f.kind, f.path, f.detail)
+        same_place = f.kind == "changed_threshold" and f.line is not None
+        key = (f.kind, f.path, f.line) if same_place else (f.kind, f.path, f.line, f.detail)
         unique.setdefault(key, f)
     return sorted(unique.values(), key=lambda f: (f.path, f.line or 0, f.kind, f.detail))
