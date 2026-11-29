@@ -1,16 +1,23 @@
 """JSONL run traces with secret redaction, and the refuse-inside-a-git-repo check.
 
 `TraceWriter(path)` appends one JSON object per line:
-`{"ts", "run_id", "step", "kind", "data"}`. `ts` is UTC ISO 8601. Each event is
-flushed as soon as it is written. The file is created with mode 0600.
+`{"ts", "run_id", "step", "kind", "data"}`. `ts` is UTC ISO 8601; `run_id` and `kind`
+must be simple identifiers. Each event is flushed as soon as it is written, and lines
+are ASCII-only JSON. The file is set to mode 0600 and any directories created for it
+to 0700. A path whose last component is a symlink is refused.
 
 Before writing, `data` is copied into plain JSON values and redacted:
 - strings matching the guard's secret patterns (imported from `scripts/guard.py`) are
   replaced with `REDACTED`;
-- values under a key whose words include token, key, secret, password, or credential
-  (`api_key`, `authToken`; not `input_tokens` or `monkey`) are replaced whole;
-- the writer also replaces exact copies of values from environment variables named
-  like secrets (`*_TOKEN`, `*_API_KEY`, ...), read when the writer is created.
+- values under a secret-named key are replaced whole. A key is secret-named when one
+  of its words (split on `_`, `-`, and camelCase) is token, key, secret, password,
+  credential, or a plural of one, contains secret, password, or credential, or ends
+  in token, apikey, authkey, accesskey, privatekey, or secretkey: `api_key`,
+  `authToken`, `secrets`, `SECRETKEY`. Token counters (`input_tokens`, `max_tokens`,
+  ...) are kept by name, and so are words that merely end in "key" (`monkey`);
+- the writer first replaces exact copies of values from environment variables named
+  like secrets (`*_TOKEN`, `*_API_KEY`, ...), read when the writer is created, then
+  applies the patterns.
 Redaction is pattern-based and can miss things, so traces stay in the private
 directory.
 
@@ -39,8 +46,18 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _GUARD = _REPO_ROOT / "scripts" / "guard.py"
 
 # Words that mark a key (or environment variable name) as secret.
-SECRET_KEY_WORDS = frozenset({"token", "key", "secret", "password", "passwd", "credential",
-                              "credentials", "apikey", "accesstoken", "privatekey"})
+SECRET_KEY_WORDS = frozenset({"token", "tokens", "key", "keys", "secret", "secrets",
+                              "password", "passwords", "passwd", "credential", "credentials"})
+_SECRET_KEY_PARTS = ("secret", "password", "passwd", "credential")
+_SECRET_KEY_SUFFIXES = ("token", "tokens", "apikey", "authkey", "accesskey", "privatekey",
+                        "secretkey")
+# Token counters, kept even though they contain the word "tokens".
+COUNTER_KEYS = frozenset({"tokens", "input_tokens", "output_tokens", "total_tokens",
+                          "max_tokens", "prompt_tokens", "completion_tokens",
+                          "cached_tokens"})
+# Run ids and event kinds: simple identifiers, so they never need redacting.
+IDENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _MIN_ENV_SECRET_LEN = 8
 _MAX_DEPTH = 50
 
@@ -63,7 +80,10 @@ SECRET_PATTERNS: tuple[re.Pattern[str], ...] = tuple(rx for _, rx in _load_guard
 
 def ensure_outside_git_repo(path: str | Path) -> Path:
     """Return the resolved path, or raise ValueError if it is inside a git working tree."""
-    resolved = Path(path).expanduser().resolve()
+    given = Path(path).expanduser()
+    if os.path.islink(given):
+        raise ValueError(f"refusing a path that is a symlink: {given}")
+    resolved = given.resolve()
     if resolved == _REPO_ROOT or _REPO_ROOT in resolved.parents:
         raise ValueError(f"refusing a path inside this repository: {resolved}")
     for directory in (resolved, *resolved.parents):
@@ -78,14 +98,22 @@ def _key_words(key: str) -> set[str]:
 
 
 def is_secret_key(key: str) -> bool:
-    return bool(_key_words(key) & SECRET_KEY_WORDS)
+    if key.casefold() in COUNTER_KEYS:
+        return False
+    for word in _key_words(key):
+        if (word in SECRET_KEY_WORDS or any(p in word for p in _SECRET_KEY_PARTS)
+                or word.endswith(_SECRET_KEY_SUFFIXES)):
+            return True
+    return False
 
 
 def _redact_text(text: str, extra: tuple[str, ...]) -> str:
-    for rx in SECRET_PATTERNS:
-        text = rx.sub(REDACTED, text)
+    # Exact environment values first: a pattern matching only a prefix of one would
+    # otherwise stop the exact match and leave the rest in place.
     for value in extra:
         text = text.replace(value, REDACTED)
+    for rx in SECRET_PATTERNS:
+        text = rx.sub(REDACTED, text)
     return text
 
 
@@ -129,32 +157,55 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
+def make_private_parents(path: Path) -> None:
+    """Create any missing parent directories of `path` with mode 0700."""
+    missing = []
+    for parent in path.parents:
+        if parent.exists():
+            break
+        missing.append(parent)
+    for parent in reversed(missing):
+        os.mkdir(parent, 0o700)
+        os.chmod(parent, 0o700)  # mkdir's mode is reduced by the umask
+
+
+def open_private(path: Path, flags: int) -> int:
+    """Open (creating if needed) without following a symlink, and set mode 0600."""
+    fd = os.open(path, flags | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
+
+
 class TraceWriter:
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time) -> None:
         self.path = ensure_outside_git_repo(path)
         self._clock = clock
         self._extra = secret_env_values()
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        self._fh = os.fdopen(fd, "a", encoding="utf-8")
+        make_private_parents(self.path)
+        fd = open_private(self.path, os.O_WRONLY | os.O_APPEND)
+        self._fh = os.fdopen(fd, "a", encoding="ascii")
 
     def write(self, run_id: str, step: int | None, kind: str, data: dict) -> dict:
         """Append one event and flush it. Returns the event as written."""
         if self._fh.closed:
             raise ValueError("trace writer is closed")
-        if not isinstance(run_id, str) or not run_id:
-            raise TypeError("run_id must be a non-empty string")
+        if not isinstance(run_id, str):
+            raise TypeError("run_id must be a string")
+        if not IDENT_RE.match(run_id):
+            raise ValueError(f"run_id must match {IDENT_RE.pattern}")
         if step is not None and (isinstance(step, bool) or not isinstance(step, int)):
             raise TypeError("step must be an int or None")
         if step is not None and step < 0:
             raise ValueError("step must not be negative")
-        if not isinstance(kind, str) or not kind:
-            raise TypeError("kind must be a non-empty string")
+        if not isinstance(kind, str):
+            raise TypeError("kind must be a string")
+        if not KIND_RE.match(kind):
+            raise ValueError(f"kind must match {KIND_RE.pattern}")
         if not isinstance(data, dict):
             raise TypeError("data must be a dict")
         event = {"ts": _iso(self._clock()), "run_id": run_id, "step": step, "kind": kind,
                  "data": redact(data, self._extra)}
-        line = json.dumps(event, ensure_ascii=False, allow_nan=False)
+        line = json.dumps(event, ensure_ascii=True, allow_nan=False)
         self._fh.write(line + "\n")
         self._fh.flush()
         return event
