@@ -95,11 +95,35 @@ class TestTrace(TmpCase):
     def test_trace_rejects_bad_events(self):
         with TraceWriter(self.tmp / "t.jsonl") as tw:
             for args in (("", 0, "k", {}), ("r", -1, "k", {}), ("r", 1.0, "k", {}),
+                         ("a b", 0, "k", {}), (FAKE_GITHUB + "!", 0, "k", {}),
+                         ("r", 0, FAKE_GITHUB, {}), ("r", 0, "Bad Kind", {}),
                          ("r", True, "k", {}), ("r", 0, "", {}), (3, 0, "k", {}),
                          ("r", 0, "k", "not a dict")):
                 with self.assertRaises((TypeError, ValueError), msg=args):
                     tw.write(*args)
         self.assertEqual((self.tmp / "t.jsonl").read_text(), "")
+
+    def test_trace_survives_lone_surrogate(self):
+        path = self.tmp / "t.jsonl"
+        with TraceWriter(path) as tw:
+            tw.write("r", 0, "tool", {"output": "bad \ud800 text"})
+        self.assertEqual(self.read_events(path)[0]["data"]["output"], "bad \ud800 text")
+
+    def test_new_dirs_and_files_are_private(self):
+        path = self.tmp / "a" / "b" / "t.jsonl"
+        TraceWriter(path).close()
+        for d in (self.tmp / "a", self.tmp / "a" / "b"):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode) & 0o077, 0, d)
+        existing = self.tmp / "old.jsonl"
+        existing.write_text("")
+        os.chmod(existing, 0o644)
+        TraceWriter(existing).close()
+        self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o600)
+        db = self.tmp / "old.db"
+        db.write_bytes(b"")
+        os.chmod(db, 0o644)
+        Ledger(db).close()
+        self.assertEqual(stat.S_IMODE(db.stat().st_mode), 0o600)
 
     def test_trace_write_after_close_raises(self):
         tw = TraceWriter(self.tmp / "t.jsonl")
@@ -117,7 +141,9 @@ class TestTrace(TmpCase):
                 "authToken": 12345,
                 "Password": {"inner": "x"},
                 "client_secret": None,
-                "input_tokens": 10, "max_tokens": 20, "keys_seen": 3, "monkey": "ok",
+                "api_keys": ["a", "b"], "secrets": {"x": 1}, "passwords": "p",
+                "SECRETKEY": "s", "authkey": "k", "keys_seen": 3,
+                "input_tokens": 10, "max_tokens": 20, "monkey": "ok", "turkey_count": 2,
             })
         raw = path.read_text()
         for secret in (FAKE_ANTHROPIC, FAKE_GITHUB, FAKE_AWS):
@@ -126,19 +152,29 @@ class TestTrace(TmpCase):
         self.assertEqual(data["text"], f"use {REDACTED} now")
         self.assertEqual(data["nested"][0]["out"], f"token {REDACTED}")
         self.assertEqual(data["nested"][1], f"aws {REDACTED}")
-        for k in ("api_key", "authToken", "Password", "client_secret"):
-            self.assertEqual(data[k], REDACTED, k)
-        # Counters and ordinary words that merely contain "token" or "key" are kept.
+        for k in ("api_key", "authToken", "Password", "client_secret", "api_keys", "secrets",
+                  "passwords", "SECRETKEY", "authkey", "keys_seen"):
+            self.assertEqual(data[k], REDACTED, k)  # plurals and joined forms too
+        # Token counters and words that merely end in "key" are kept.
         self.assertEqual((data["input_tokens"], data["max_tokens"]), (10, 20))
-        self.assertEqual((data["keys_seen"], data["monkey"]), (3, "ok"))
+        self.assertEqual((data["monkey"], data["turkey_count"]), ("ok", 2))
 
     def test_trace_redacts_secret_env_values(self):
         fake = "plainvalue-" + "q" * 20  # matches no pattern; known only from the env
-        with mock.patch.dict(os.environ, {"SOME_SERVICE_TOKEN": fake, "HOME_DIR_X": "short"}):
+        prefixed = FAKE_ANTHROPIC + "!tail-part"  # a pattern matches only its start
+        plain = "ordinary-value-" + "w" * 10
+        env = {"SOME_SERVICE_TOKEN": fake, "OTHER_API_KEY": prefixed, "SHORT_SECRET": "abc1234",
+               "HOME_DIR_X": plain}
+        with mock.patch.dict(os.environ, env):
             path = self.tmp / "t.jsonl"
             with TraceWriter(path) as tw:
-                tw.write("r", 0, "tool", {"output": f"echo {fake}"})
-        self.assertNotIn(fake, path.read_text())
+                tw.write("r", 0, "tool", {"output": f"echo {fake} {prefixed} abc1234 {plain}"})
+        raw = path.read_text()
+        self.assertNotIn(fake, raw)
+        self.assertNotIn("tail-part", raw)
+        # Short values and values of variables not named like secrets are kept.
+        self.assertIn("abc1234", raw)
+        self.assertIn(plain, raw)
 
     def test_redact_does_not_mutate_input(self):
         data = {"api_key": "x", "list": [f"{FAKE_AWS}"]}
@@ -171,6 +207,18 @@ class TestLedger(TmpCase):
         self.assertEqual(stat.S_IMODE(db.stat().st_mode), 0o600)
         with Ledger(db) as led:
             self.assertIsNone(led.get_run("missing"))
+
+    def test_ledger_redacts_free_text(self):
+        with Ledger(self.tmp / "ledger.db") as led:
+            led.start_run("run-1", task=f"use {FAKE_AWS}", branch="agent/run-1")
+            led.finish_run("run-1", status="error", stop_reason=f"model error: {FAKE_GITHUB}",
+                           steps=1, input_tokens=0, output_tokens=0, cost_usd=0.0)
+            row = led.get_run("run-1")
+        self.assertEqual(row["task"], f"use {REDACTED}")
+        self.assertEqual(row["stop_reason"], f"model error: {REDACTED}")
+        raw = (self.tmp / "ledger.db").read_bytes()
+        self.assertNotIn(FAKE_AWS.encode(), raw)
+        self.assertNotIn(FAKE_GITHUB.encode(), raw)
 
     def test_ledger_schema(self):
         db = self.tmp / "ledger.db"
@@ -260,6 +308,17 @@ class TestRefuseInsideRepo(TmpCase):
         (wt / ".git").write_text("gitdir: /elsewhere\n")
         with self.assertRaises(ValueError):
             Ledger(wt / "ledger.db")
+
+    def test_refuses_symlinked_file(self):
+        target = self.tmp / "elsewhere.txt"
+        target.write_text("keep\n")
+        link = self.tmp / "s.jsonl"
+        os.symlink(target, link)
+        with self.assertRaises(ValueError):
+            TraceWriter(link)
+        with self.assertRaises(ValueError):
+            Ledger(link)
+        self.assertEqual(target.read_text(), "keep\n")
 
     def test_allows_path_outside_repo(self):
         path = ensure_outside_git_repo(self.tmp / "private" / "traces" / "r.jsonl")
