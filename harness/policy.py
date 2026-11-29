@@ -10,9 +10,10 @@ Every check returns a `Decision`. Checks run in two stages:
      `$SPORTS_LAB_PRIVATE_DIR`, and configured holdout paths can be neither read
      nor written;
    - git (and `git-*` helpers), `gh`, network tools, shells, and the listed command
-     wrappers are never run, nor is anything with `--no-verify` or its
-     abbreviations. None of these may be allowlisted. Branches, commits, and pushes
-     happen outside the agent, in the harness and its publish step.
+     wrappers and launchers are never run, nor is any command that names one of
+     them as its own argument, nor anything with `--no-verify` or its
+     abbreviations. None of these may be allowlisted. Branches, commits, and
+     pushes happen outside the agent, in the harness and its publish step.
 2. The approval mode:
    - `DENY`: allowlisted actions run; everything else is denied. Nobody is asked.
    - `ALLOWLIST`: allowlisted actions run without asking; anything else goes to the
@@ -30,7 +31,10 @@ exactly: ("python3", "-m", "unittest") allows that command with any extra argume
 Known limits: this is an allowlist, not a sandbox. An allowed command can still read
 or write anything the user can, or use the network (`python3 -m pip install` under a
 ("python3",) prefix), and could run git or any denied program itself; path rules
-cover only the built-in file tools. Checks happen before the action, so a process
+cover only the built-in file tools. Denied programs are matched only as whole
+arguments, so a wrapper that takes a command string (`["entr", "-s", "git push"]`) or
+an `--opt=prog` form, or a renamed copy of git, is not caught by name. Checks happen
+before the action, so a process
 changing symlinks in between could race them, and hard links are not detected.
 """
 
@@ -55,6 +59,7 @@ NEVER_EXECUTABLES = frozenset({
     "env", "xargs", "nohup", "exec", "command", "eval",
     "timeout", "gtimeout", "nice", "ionice", "time", "stdbuf", "caffeinate", "script",
     "osascript", "open", "xcrun", "chroot", "watch", "parallel", "busybox",
+    "arch", "taskpolicy", "sandbox-exec", "setsid", "flock", "unbuffer", "scalar", "hub",
 })
 
 # Final path components that are never read or written: keys and credential files.
@@ -140,10 +145,23 @@ def _is_no_verify(arg: str) -> bool:
     return len(name) >= len("--no-v") and "--no-verify".startswith(name)
 
 
+def _program_name(arg: str) -> str:
+    name = os.path.basename(arg).casefold()
+    return name[:-len(".exe")] if name.endswith(".exe") else name
+
+
+def _is_never_program(name: str) -> bool:
+    return name in NEVER_EXECUTABLES or name == "git" or name.startswith("git-")
+
+
 def _never_command(argv: list[str]) -> str | None:
-    exe = os.path.basename(argv[0]).casefold()
-    if exe in NEVER_EXECUTABLES or exe == "git" or exe.startswith("git-"):
-        return f"{exe!r} is never allowed"
+    # Every element is checked, not just argv[0], so a wrapper that is not on the list
+    # (`find -exec`, `arch`) cannot start a denied program named as its own argument.
+    # This over-denies plain arguments and paths whose last part shares a name:
+    # `python3 -m unittest -k env`, `--mode script`, `ls docs/open`.
+    for arg in argv:
+        if _is_never_program(name := _program_name(arg)):
+            return f"{name!r} is never allowed"
     if any(_is_no_verify(a) for a in argv[1:]):
         return "--no-verify is never allowed"
     return None
