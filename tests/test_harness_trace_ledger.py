@@ -30,6 +30,7 @@ from harness.trace import REDACTED, TraceWriter, ensure_outside_git_repo, redact
 FAKE_ANTHROPIC = "sk-ant-" + "a1B2" * 8
 FAKE_GITHUB = "ghp_" + "Z9y8" * 9
 FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+FAKE_SLACK = "xoxb-" + "abc123def4"  # lowercase, so it fits the event-kind format
 
 
 class FakeClock:
@@ -96,12 +97,40 @@ class TestTrace(TmpCase):
         with TraceWriter(self.tmp / "t.jsonl") as tw:
             for args in (("", 0, "k", {}), ("r", -1, "k", {}), ("r", 1.0, "k", {}),
                          ("a b", 0, "k", {}), (FAKE_GITHUB + "!", 0, "k", {}),
+                         (FAKE_GITHUB, 0, "k", {}), (FAKE_AWS, 0, "k", {}),
+                         ("r", 0, FAKE_SLACK, {}),
                          ("r", 0, FAKE_GITHUB, {}), ("r", 0, "Bad Kind", {}),
                          ("r", True, "k", {}), ("r", 0, "", {}), (3, 0, "k", {}),
                          ("r", 0, "k", "not a dict")):
                 with self.assertRaises((TypeError, ValueError), msg=args):
                     tw.write(*args)
         self.assertEqual((self.tmp / "t.jsonl").read_text(), "")
+
+    def test_trace_redacts_whole_private_key_block(self):
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + "x" * 40
+        pem = ("-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n-----END " + "PRIVATE KEY-----")
+        out = redact({"output": f"before\n{pem}\nafter"})
+        self.assertEqual(out["output"], f"before\n{REDACTED}\nafter")
+        cut = redact({"output": "-----BEGIN " + "RSA PRIVATE KEY-----\n" + body})  # no END
+        self.assertNotIn(body, cut["output"])
+
+    def test_redact_handles_cycles(self):
+        loop: list = []
+        loop.append(loop)
+        loop.append(loop)
+        d: dict = {"name": "x"}
+        d["self"] = d
+        self.assertEqual(redact(loop), ["[cycle]", "[cycle]"])
+        self.assertEqual(redact(d), {"name": "x", "self": "[cycle]"})
+        shared = {"a": 1}
+        self.assertEqual(redact([shared, shared]), [{"a": 1}, {"a": 1}])  # not a cycle
+
+    def test_more_credential_key_names(self):
+        out = redact({"Authorization": "Bearer abc", "cookie": "sid=1", "bearer": "x",
+                      "github_pat": "y", "passphrase": "z", "path": "a/b", "patch": "p"})
+        for k in ("Authorization", "cookie", "bearer", "github_pat", "passphrase"):
+            self.assertEqual(out[k], REDACTED, k)
+        self.assertEqual((out["path"], out["patch"]), ("a/b", "p"))
 
     def test_trace_survives_lone_surrogate(self):
         path = self.tmp / "t.jsonl"
@@ -216,7 +245,13 @@ class TestLedger(TmpCase):
             row = led.get_run("run-1")
         self.assertEqual(row["task"], f"use {REDACTED}")
         self.assertEqual(row["stop_reason"], f"model error: {REDACTED}")
+        fake_env = "envonly-" + "z" * 20
+        with mock.patch.dict(os.environ, {"MY_SERVICE_TOKEN": fake_env}):
+            with Ledger(self.tmp / "ledger.db") as led:
+                led.start_run("run-2", task=f"call with {fake_env}", branch="agent/run-2")
+                self.assertEqual(led.get_run("run-2")["task"], f"call with {REDACTED}")
         raw = (self.tmp / "ledger.db").read_bytes()
+        self.assertNotIn(fake_env.encode(), raw)
         self.assertNotIn(FAKE_AWS.encode(), raw)
         self.assertNotIn(FAKE_GITHUB.encode(), raw)
 
@@ -250,9 +285,13 @@ class TestLedger(TmpCase):
             led.start_run("run-1", task="t", branch="agent/run-1")
             with self.assertRaises(ValueError):
                 led.start_run("run-1", task="t", branch="agent/run-1")  # duplicate
-            for bad_id in ("", "a b", "../x", "x" * 200, 5):
+            for bad_id in ("", "a b", "../x", "x" * 200, 5, FAKE_GITHUB, FAKE_AWS):
                 with self.assertRaises((TypeError, ValueError), msg=bad_id):
                     led.start_run(bad_id, task="t", branch="b")
+            for bad_branch in ("", "a b", FAKE_GITHUB, "agent/" + FAKE_AWS, 7):
+                with self.assertRaises((TypeError, ValueError), msg=bad_branch):
+                    led.start_run("run-9", task="t", branch=bad_branch)
+            self.assertIsNone(led.get_run("run-9"))
             with self.assertRaises(KeyError):
                 led.finish_run("nope", status="done", stop_reason=None, steps=0,
                                input_tokens=0, output_tokens=0, cost_usd=0.0)
