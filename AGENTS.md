@@ -28,15 +28,16 @@ Only these exist. Do not assume a command exists until it is listed here.
 - README drift check: `python3 scripts/check_readme.py`
 - Protected-paths check: `git diff --name-only --no-renames main...HEAD | LABELS_JSON='[]' python3 scripts/check_protected.py`
 - Secret scan of history: `gitleaks git --redact .` (the guard uses gitleaks automatically when installed, otherwise a regex fallback)
+- Continue milestone work: run `/next` in Claude Code (`.claude/skills/next/SKILL.md`).
 
 TODO, not built yet: install, lint, run harness, run evals.
 
 ## Hard rules
 
-1. Never work on `main`. Use your assigned branch (`agent/<run-id>`) and worktree. Never merge, and never push unless the harness publish step does it.
+1. Never work on `main`. Use your assigned branch: `agent/<run-id>` (and its worktree) for harness runs, or `claude/<milestone>-<module>` for Claude Code `/next` runs. Never merge. Push only through a publish step run in the owner's terminal: the harness publish step, or `/next` step 7 in the owner's Claude Code session. Every push goes through the pre-push hook.
 2. Never commit private material: data, trained models, ledger, traces, model cards, training logs, methods notes, `.env`, keys, or anything from `$SPORTS_LAB_PRIVATE_DIR`. If a task seems to require it, stop and ask.
 3. Never use `--no-verify`, edit git hooks, change `.gitignore`, or modify anything under `.github/`.
-4. Protected paths are read-only to you: eval code and fixtures, the evaluation module, the holdout, hook and guard configuration, CI config, `.claude/`, and `CLAUDE.md`. If a task needs a change there, stop and tell the human why.
+4. Protected paths are read-only to you: eval code and fixtures, the evaluation module, the holdout, hook and guard configuration, CI config, `.claude/`, `CLAUDE.md`, and `AGENTS.md`. If a task needs a change there, stop and tell the human why. One exception: you may add entries for commands that now exist to the Commands section of AGENTS.md, in the same PR. That PR still needs the owner's `protected-change-approved` label.
 5. Never read the holdout season. Never print or log the contents of `.env` or credentials.
 6. Never weaken verification: do not delete tests, add skip or xfail markers, loosen assertions, or change thresholds to make something pass.
 7. PR descriptions, commit messages, READMEs, and comments contain structure and pass/fail counts only. No model metrics, feature importances, weights, or findings about what works.
@@ -45,8 +46,8 @@ TODO, not built yet: install, lint, run harness, run evals.
 
 ## Working style
 
-- Milestone work is driven by the `/next` command (defined under `.claude/`). It plans a spec, waits for approval, builds on `claude/<milestone>-<module>` branches, and stops at an open PR.
-
+- Milestone work is driven by the `/next` command (`.claude/skills/next/SKILL.md`). It plans a spec in `docs/specs/`, waits for approval, builds on `claude/<milestone>-<module>` branches, and stops at an open PR.
+- Every PR gets an independent review before the owner is asked to approve: the `pr-reviewer` subagent (`.claude/agents/pr-reviewer.md`) for Claude Code work, or the harness's review step for harness runs. Fix blocker and major findings, rerun the checks and the review (up to 3 rounds), and list anything unresolved. Reviewers are read-only and never post to GitHub.
 - Write tests first. Keep commits small and atomic with clear messages, so each can be reviewed.
 - Update README.md and the package README whenever structure changes.
 - Follow existing conventions. Prefer simple code over clever code.

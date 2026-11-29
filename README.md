@@ -35,6 +35,9 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 | `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
 | `scripts/` | Repo tooling: `guard.py` (artifact and secret guard), `check_readme.py` (README drift check), `check_protected.py` (protected-paths check) |
 | `tests/` | Tests, plus tiny synthetic fixtures that are safe to commit |
+| `docs/` | `docs/specs/`: one spec per milestone, written by `/next` and approved by the owner before work starts |
+| `.claude/` | Claude Code project config: the `/next` skill and the `pr-reviewer` subagent |
+| `CLAUDE.md` | Claude Code entry point; imports `AGENTS.md` |
 | `.githooks/` | `pre-commit` and `pre-push` hooks that call the guard |
 | `.github/workflows/` | CI (`ci.yml`: `tests`, `guards`) and the owner approval gate (`approval.yml`: `approval`) |
 
@@ -60,6 +63,7 @@ python3 scripts/guard.py --staged          # what you are about to commit
 python3 scripts/guard.py --range A..B      # every file in every commit of a range
 ```
 
+- Continue the project: run `/next` in Claude Code. See "Agent workflow and review gate" below.
 - Install dependencies: TODO
 - Run the backend: TODO
 - Run the frontend: TODO
@@ -76,10 +80,11 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 
 ## Agent workflow and review gate
 
-1. The agent works only on its own branch, `agent/<run-id>`, in its own worktree. It never works on `main`.
-2. The harness runs tests, evals, and guards. The harness's publish step, not the agent, pushes the branch and opens a PR.
-3. PR text contains a diff summary and pass/fail counts only.
-4. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
+1. The agent works only on its own branch, never on `main`: `agent/<run-id>` for harness runs, `claude/<milestone>-<module>` for Claude Code `/next` runs.
+2. The harness runs tests, evals, and guards. A publish step run in the owner's terminal pushes the branch (through the pre-push hook) and opens a PR. That is the harness publish step for harness runs, or `/next` in the owner's Claude Code session.
+3. Before the owner is asked to approve, a separate reviewer agent (`pr-reviewer`) reviews the PR independently. Findings are fixed and the checks re-run.
+4. PR text contains a diff summary, review rounds, and pass/fail counts only.
+5. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
 
 The `approval` status is posted by `.github/workflows/approval.yml` when the owner comments `/approve <short-sha>`. That workflow runs from `main`, never checks out PR code, and also refuses to approve protected-path changes without the label. Branch protection on `main` requires a PR, the `tests`, `guards`, and `approval` checks, an up-to-date branch, and resolved conversations, with no admin bypass, force pushes, or deletions.
 
@@ -102,7 +107,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 
 | Milestone | Status |
 |---|---|
-| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection done; harness modules next |
+| M0a. Harness shell and repo setup | In progress: scaffold, hooks, guards, public repo, CI, approval gate, branch protection, `CLAUDE.md`, `/next`, `pr-reviewer` done; harness modules next |
 | M0b. Evals and verification gates | Not started |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
