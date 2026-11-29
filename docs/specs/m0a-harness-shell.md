@@ -51,8 +51,10 @@ temporary directories.
      `scripts/check_protected.PROTECTED`, not copied), reads of `.env*`, key files,
      and `$SPORTS_LAB_PRIVATE_DIR`, and anything under a configured holdout path.
    - Commands match on the executable plus an allowed argument prefix, for example
-     `("python3", "-m", "unittest")`; `git push`, `gh`, and network tools are never
-     allowlisted.
+     `("python3", "-m", "unittest")`; git (and `git-*`), `gh`, network tools, shells,
+     and command launchers are never run by the agent and never allowlisted, in any
+     argument position. Owner decision during the policy PR: agents run no git in
+     M0a; branches, commits, and pushes happen in the harness and its publish step.
 
 4. **budget** (`harness/budget.py`)
    - `Budget(max_steps, max_tokens, max_cost_usd, max_wall_s)`.
