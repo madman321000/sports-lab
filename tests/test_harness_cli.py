@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from harness.__main__ import SMOKE_FAILING_TEST, main, summarize_unittest_output
+from harness.workspace import WorkspaceError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -224,6 +225,44 @@ class TestRun(TmpCase):
         self.assertEqual(len(branches), 1)
         self.assertIn(f"kept branch {branches[0]}", err)
         self.assertEqual(list((self.tmp / "private" / "traces").iterdir()), [])
+
+    def test_run_warns_when_worktree_cleanup_fails(self):
+        repo = self.make_repo()
+        git(repo, "rm", "-q", "AGENTS.md")
+        git(repo, "commit", "-q", "-m", "no rules")
+        script = self.write_script(self.SCRIPT)
+        with mock.patch("harness.__main__.remove_session_worktree",
+                        side_effect=WorkspaceError("busy")):
+            code, out, err = self.call_main(
+                ["run", "--task", "t", "--fake-script", str(script), "--repo", str(repo),
+                 "--worktrees", str(self.tmp / "wts")], self.tmp / "private")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("warning: could not remove the worktree", err)
+        self.assertIn("kept branch agent/", err)
+
+    def test_run_rejects_private_dir_inside_repo_before_worktree(self):
+        repo = self.make_repo()
+        script = self.write_script(self.SCRIPT)
+        code, out, err = self.call_main(
+            ["run", "--task", "t", "--fake-script", str(script), "--repo", str(repo),
+             "--worktrees", str(self.tmp / "wts")], repo / "private")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("error:", err)
+        self.assertFalse((self.tmp / "wts").exists())
+        self.assertFalse((repo / "private").exists())
+        self.assertEqual(git(repo, "branch", "--list", "agent/*"), "")
+
+    def test_run_reports_trace_failure_and_keeps_worktree(self):
+        repo = self.make_repo()
+        script = self.write_script(self.SCRIPT)
+        with mock.patch("harness.__main__.TraceWriter", side_effect=OSError("read-only")):
+            code, out, err = self.call_main(
+                ["run", "--task", "t", "--fake-script", str(script), "--repo", str(repo),
+                 "--worktrees", str(self.tmp / "wts")], self.tmp / "private")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("error: cannot run the session: read-only", err)
+        (wt,) = list((self.tmp / "wts").iterdir())
+        self.assertIn(f"kept worktree {wt}", err)
 
     def test_run_requires_task_and_script(self):
         code, _, _ = self.call_main(["run", "--task", "t"], self.tmp / "private")
