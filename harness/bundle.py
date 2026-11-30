@@ -19,9 +19,9 @@ on standard error (`parse_unittest_counts`); output that is cut at the size cap,
 has no summary, or has text after the summary counts as one failure. For the other
 checks a check passes or fails as a whole. It then runs the sabotage checks on the
 merge base and the head: `sabotage.check_diff` (static) and `test_runs.check_runs`
-(runtime); their findings go into `sabotage_findings`, sorted. A runtime check that cannot be trusted
-(`TestRunError`) fails the whole build with `BundleError`, as does a head or tree
-that changed while the checks ran.
+(runtime); their findings go into `sabotage_findings`, sorted. A runtime check
+that cannot be trusted (`TestRunError`) fails the whole build with `BundleError`,
+as does a head or tree that changed while the checks ran.
 
 The checks are the head's own scripts and tests, run on the owner's machine as CI
 runs them. A head that edits the scripts touches protected paths, which the
