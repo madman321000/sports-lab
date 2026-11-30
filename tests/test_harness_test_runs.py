@@ -200,7 +200,7 @@ class TestRecorderEvasions(RunsCase):
         self.assertEqual(self.runs("    def test_add(self):",
                                    "    @classmethod\n    def setUpClass(cls):\n"
                                    f"        cls.run = {fake}\n\n    def test_add(self):"),
-                         [("test_no_assertions", ADD), ("test_no_assertions", MUL)])
+                         [("test_not_run", ADD), ("test_not_run", MUL)])
 
     def test_run_replaced_with_no_outcome(self):
         fake = "lambda self, result=None: (result.startTest(self), result.stopTest(self))"

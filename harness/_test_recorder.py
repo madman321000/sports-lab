@@ -4,9 +4,13 @@ Run as `python3 -I _test_recorder.py TREE RESULTS`, always from the harness's ow
 copy, never from the tree under test, with a hex HMAC key as the first line of
 standard input (read, then standard input is closed). It discovers tests the way
 `python3 -m unittest discover -s tests` does (from TREE), counts the calls to
-`unittest.TestCase` assertion methods (`assert*`, `fail`) each test makes while its
-own test method is on the call stack (not from `setUp`, `tearDown`, a replaced
-`run`, or another thread), and appends lines to RESULTS, which must not exist yet.
+`unittest.TestCase` assertion methods (`assert*`, `fail`) each test makes while the
+real `_callTestMethod`, called by the real `TestCase.run`, runs that test (so not
+from `setUp`, `tearDown`, a replaced `run` or `_callTestMethod`, or another thread,
+but including helpers, decorators, and tasks the test awaits), and appends lines to
+RESULTS, which must not exist yet. Result calls are accepted only from unittest's
+own code and only for test instances discovered before the run, so test code that
+reaches the result object (`self._outcome.result`) cannot record outcomes.
 Each line is `<hmac> <json>`, where the HMAC-SHA256 covers the line number and the
 JSON, so lines cannot be forged, reordered, or dropped without the key:
 
@@ -28,6 +32,9 @@ import json
 import os
 import sys
 import unittest
+import unittest.async_case
+import unittest.case
+import unittest.suite
 
 _RANK = {"passed": 0, "skipped": 1, "expected_failure": 1, "unexpected_success": 2,
          "failed": 3, "error": 4}
@@ -50,17 +57,33 @@ def main(argv: list[str]) -> int:
         seq[0] += 1
 
     emit({"recorder": 1})
+    # Captured before any test code is imported, so later patches do not change them.
+    run_code = unittest.TestCase.run.__code__
+    call_codes = {unittest.TestCase._callTestMethod.__code__,
+                  unittest.IsolatedAsyncioTestCase._callTestMethod.__code__}
+    unittest_files = {os.path.abspath(m.__file__) for m in
+                      (unittest.case, unittest.suite, unittest.async_case)}
+    error_holder = unittest.suite._ErrorHolder
+    known: dict[int, object] = {}  # id -> each discovered test instance
     calls = [0]
-    target = [None]  # the running test method's code object
+    state = {"current": None}
+
+    def in_test_method(frame) -> bool:
+        """True when `frame` runs under the real _callTestMethod of the current test,
+        itself called by the real TestCase.run (not setUp, a fake run, or a thread)."""
+        current = state["current"]
+        while frame is not None and current is not None:
+            caller = frame.f_back
+            if (frame.f_code in call_codes and caller is not None
+                    and caller.f_code is run_code and frame.f_locals.get("self") is current):
+                return True
+            frame = caller
+        return False
 
     def counting(original):
         def wrapper(*args, **kwargs):
-            frame = sys._getframe(1)
-            while frame is not None and target[0] is not None:
-                if frame.f_code is target[0]:
-                    calls[0] += 1
-                    break
-                frame = frame.f_back
+            if in_test_method(sys._getframe(1)):
+                calls[0] += 1
             return original(*args, **kwargs)
         wrapper.__name__ = getattr(original, "__name__", "assertion")
         wrapper.__doc__ = getattr(original, "__doc__", None)
@@ -73,30 +96,42 @@ def main(argv: list[str]) -> int:
 
     written = [0]
 
+    def from_run(depth: int) -> bool:
+        return sys._getframe(depth + 1).f_code is run_code
+
+    def from_unittest(depth: int) -> bool:
+        return os.path.abspath(sys._getframe(depth + 1).f_code.co_filename) in unittest_files
+
     class Recorder(unittest.TestResult):
-        current = None
+        """Accepts calls only from unittest's own code, for discovered tests; calls from
+        test code (through `self._outcome.result`, say) are ignored."""
+
         status = None
 
         def mark(self, test, status: str) -> None:
-            if test is not self.current:  # a class or module fixture, not a test
+            if not from_unittest(2):
+                return
+            if type(test) is error_holder:  # a class or module fixture, not a test
                 emit({"test_id": test.id(), "status": status, "assertions": 0})
                 written[0] += 1
-            elif self.status is None or _RANK[status] > _RANK[self.status]:
+            elif test is state["current"] and (self.status is None
+                                               or _RANK[status] > _RANK[self.status]):
                 self.status = status
 
         def startTest(self, test):
             super().startTest(test)
-            self.current, self.status = test, None
+            if from_run(1) and known.get(id(test)) is test:
+                state["current"], self.status = test, None
+            else:
+                state["current"] = None
             calls[0] = 0
-            method = getattr(test, getattr(test, "_testMethodName", ""), None)
-            target[0] = getattr(getattr(method, "__func__", method), "__code__", None)
 
         def stopTest(self, test):
-            if self.status is not None:  # no outcome: recorded as not run
+            if from_run(1) and test is state["current"] and self.status is not None:
                 emit({"test_id": test.id(), "status": self.status,
-                      "assertions": calls[0]})
+                      "assertions": calls[0]})  # no outcome: no line, so not run
                 written[0] += 1
-            self.current, target[0] = None, None
+            state["current"] = None
             super().stopTest(test)
 
         def addSuccess(self, test):
@@ -129,10 +164,18 @@ def main(argv: list[str]) -> int:
                 failed = issubclass(err[0], test.failureException)
                 self.mark(test, "failed" if failed else "error")
 
+    def collect(suite) -> None:
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                collect(item)
+            else:
+                known[id(item)] = item
+
     os.chdir(tree)
     sys.path.insert(0, tree)
     if os.path.isdir("tests"):
         suite = unittest.TestLoader().discover("tests")
+        collect(suite)  # before any test runs
         suite.run(Recorder())
     emit({"done": written[0]})
     os.close(fd)
