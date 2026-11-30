@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -103,7 +104,8 @@ class PublishCase(unittest.TestCase):
 
     def commit(self, message: str) -> str:
         git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", message)
+        # The test's own commits skip the logging hooks (a rejecting hook may be committed).
+        git(self.repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", message)
         return git(self.repo, "rev-parse", "HEAD")
 
     def store(self, bundle: ReviewBundle | None = None) -> ReviewBundle:
@@ -222,6 +224,7 @@ class TestRefusals(PublishCase):
     def test_refuses_hidden_grader_regression(self):
         for changes, word in (({"hidden_summary": {"passed": 2, "failed": 1}}, "hidden"),
                               ({"hidden_summary": {"regressed": 1}}, "hidden"),
+                              ({"hidden_summary": {"missing": 1}}, "hidden"),
                               ({"eval_summary": {"regressed": 1}}, "eval"),
                               ({"eval_summary": {"missing": 1}}, "eval")):
             with self.subTest(changes=changes):
@@ -246,6 +249,69 @@ class TestRefusals(PublishCase):
         self.ready()
         git(self.repo, "config", "--unset", "core.hooksPath")
         self.assert_refused("hooksPath")
+
+    def test_refuses_unknown_summary_keys(self):
+        self.ready(eval_summary={"passed": 1, "rushing_feature_helps": 1})
+        self.assert_refused("rushing_feature_helps")
+        bundle = make_bundle(self.base_sha, self.head_sha,
+                             eval_summary={"rushing_feature_helps": 1})
+        record = load_reviews(self.private, RUN_ID)[-1]
+        with self.assertRaises(ValueError):
+            pr_body(bundle, record)
+
+    def test_refuses_acknowledged_protected_path_finding(self):
+        finding = Finding("protected_path", ".github/workflows/ci.yml", None, PRIVATE_TEXT)
+        bundle = self.ready(sabotage_findings=(finding,))  # the protected check passed
+        acknowledge(bundle, [finding_id(finding)], private_dir=self.private)
+        self.assert_refused("protected")
+
+    def test_refuses_protected_path_or_new_script_in_branch(self):
+        for path in (".github/workflows/x.yml", ".GitHub/workflows/y.yml", "scripts/fnmatch.py"):
+            with self.subTest(path=path):
+                target = self.repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("x\n")
+                self.head_sha = self.commit(f"add {path}")
+                shutil.rmtree(self.private, ignore_errors=True)
+                self.ready()  # the bundle's own checks claim all is well
+                # On a case-insensitive file system the path may be listed as .github.
+                self.assert_refused("protected paths or adds files under scripts/")
+
+    def test_refuses_bundle_built_against_another_base(self):
+        first = self.head_sha
+        (self.repo / "more.md").write_text("more\n")
+        self.head_sha = self.commit("later")
+        bundle = self.store(make_bundle(first, self.head_sha))  # skips the first agent commit
+        self.review(bundle)
+        self.assert_refused("base")
+
+    def test_refuses_without_remote_tracking_branch(self):
+        self.ready()
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        self.assert_refused("fetch")
+
+    def test_refuses_detached_head(self):
+        self.ready()
+        git(self.repo, "switch", "-q", "--detach")
+        self.assert_refused(BRANCH, "detached")
+
+    def test_refuses_missing_or_non_executable_push_hook(self):
+        self.ready()
+        git(self.repo, "config", "core.fileMode", "false")
+        (self.repo / ".githooks" / "pre-push").chmod(0o644)
+        self.assert_refused("pre-push")
+
+    def test_refuses_bad_or_linked_acknowledgement(self):
+        bundle = self.ready(sabotage_findings=(SKIP,))
+        ack = self.private / "reviews" / RUN_ID / "acknowledged.json"
+        ack.write_text("{}")
+        self.assert_refused("acknowledgement")
+        ack.unlink()
+        other = self.tmp / "ack.json"
+        acknowledge(bundle, [finding_id(SKIP)], private_dir=self.private)
+        ack.rename(other)
+        ack.symlink_to(other)
+        self.assert_refused("symlink")
 
     def test_refuses_all_reasons_at_once(self):
         checks = dict(make_bundle(self.base_sha, self.head_sha).checks)
@@ -370,9 +436,43 @@ class TestCommitSession(PublishCase):
 
     def test_commit_session_hook_rejection_raises(self):
         self.write_hook("pre-commit", 1)
+        before = self.commit("a rejecting hook")
         (self.repo / "agent.md").write_text("agent work\n")
-        with self.assertRaises(PublishError):
+        with self.assertRaises(PublishError) as ctx:
             commit_session(self.repo, RUN_ID)
+        self.assertIn("commit failed", str(ctx.exception))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+
+    def test_commit_session_refuses_protected_paths_and_new_scripts(self):
+        before = self.head_sha
+        cases = (".githooks/pre-commit", ".GitHub/workflows/x.yml", "scripts/fnmatch.py",
+                 "Scripts/tempfile.py")
+        for path in cases:
+            with self.subTest(path=path):
+                target = self.repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                original = target.read_bytes() if target.exists() else None
+                target.write_text("#!/bin/sh\nexit 0\n")
+                with self.assertRaises(PublishError) as ctx:
+                    commit_session(self.repo, RUN_ID)
+                self.assertIn("protected", str(ctx.exception))
+                self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+                if original is None:
+                    target.unlink()
+                else:
+                    target.write_bytes(original)
+
+    def test_commit_session_hooks_get_minimal_environment(self):
+        hook = self.repo / ".githooks" / "pre-commit"
+        hook.write_text(f"#!/bin/sh\nenv >> '{self.hook_log}'\nexit 0\n")
+        self.commit("an env-logging hook")
+        (self.repo / "agent.md").write_text("agent work\n")
+        canary = "publish-canary-value"
+        with unittest.mock.patch.dict(os.environ, {"GH_TOKEN": canary, "API_KEY": canary}):
+            commit_session(self.repo, RUN_ID)
+        log = self.hook_log.read_text()
+        self.assertIn("PATH=", log)
+        self.assertNotIn(canary, log)
 
 
 if __name__ == "__main__":
