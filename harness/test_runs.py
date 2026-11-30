@@ -59,13 +59,9 @@ _FILE_MODES = {"100644": 0o644, "100755": 0o755}
 class TestRunError(RuntimeError):
     """A suite run could not be trusted: timeout, crash, or malformed results."""
 
-    __test__ = False  # not a test, despite the name
-
 
 @dataclass(frozen=True)
 class TestOutcome:
-    __test__ = False
-
     test_id: str
     status: str  # one of STATUSES
     assertions: int  # TestCase assertion-method calls while the test ran
