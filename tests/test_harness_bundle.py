@@ -202,6 +202,16 @@ class TestBuildBundle(BundleCase):
         with self.assertRaises(BundleError):
             self.build()
 
+    def test_bundle_refuses_tree_changed_by_checks(self):
+        self.write("tests/test_writes.py",
+                   "import pathlib, unittest\n\n\nclass TestWrites(unittest.TestCase):\n"
+                   "    def test_write(self):\n"
+                   "        pathlib.Path('junk.txt').write_text('x')\n"
+                   "        self.assertTrue(True)\n")
+        self.commit("a test that writes into the tree")
+        with self.assertRaisesRegex(BundleError, "changed while the checks ran"):
+            self.build()
+
     def test_bundle_refuses_wrong_branch(self):
         self.head_with_docs()
         git(self.repo, "switch", "-q", "main")
@@ -267,7 +277,11 @@ class TestUnittestCounts(unittest.TestCase):
             self.assertEqual(parse_unittest_counts(text), want, text)
         for text in ("", "no summary\n", "Ran 3 tests in 0.1s\n", "OK\n",
                      "Ran 0 tests in 0.0s\n\nNO TESTS RAN\n",
-                     "Ran 2 tests in 0.1s\n\nFAILED (failures=3)\n"):
+                     "Ran 2 tests in 0.1s\n\nFAILED (failures=3)\n",
+                     # Cut at the output cap: an earlier summary must not count.
+                     "Ran 2 tests in 0.1s\n\nOK\n" + "x" * 100 + "\n[truncated]",
+                     # Text after the summary (an atexit hook, say) voids it.
+                     "Ran 3 tests in 0.1s\n\nFAILED (failures=1)\nRan 50 tests\nOK\n"):
             self.assertIsNone(parse_unittest_counts(text), text)
 
 
@@ -336,10 +350,16 @@ class TestWriteAndLoad(BundleCase):
         with self.assertRaises(ValueError):
             load_bundle(self.private, RUN_ID)
         os.remove(run_dir / "bundle.json")
+        write_bundle(self.bundle, self.private)
         with unittest.mock.patch("harness.bundle.MAX_BUNDLE_BYTES", 10):
-            write_bundle(self.bundle, self.private)
             with self.assertRaises(ValueError):
                 load_bundle(self.private, RUN_ID)
+
+    def test_write_refuses_oversized_bundle(self):
+        with unittest.mock.patch("harness.bundle.MAX_BUNDLE_BYTES", 10):
+            with self.assertRaises(ValueError):
+                write_bundle(self.bundle, self.private)
+        self.assertFalse(os.path.lexists(bundle_dir(self.private, RUN_ID) / "bundle.json"))
 
     def test_from_json_validates(self):
         good = json.loads(self.bundle.to_json())
