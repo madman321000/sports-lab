@@ -23,8 +23,11 @@ A test that never starts, or starts and never gets an outcome (its `run` replace
 or never collected), has no line. The recorder shares a process with the code under
 test, so code written to fool it can (for example by reading the key through frame
 or `gc` introspection); `harness/sabotage.py` flags references to it, to
-`TestResult`, to tracing hooks, and to frame and `gc` introspection. Standard
-library only.
+`TestResult`, to tracing hooks, and to frame and `gc` introspection. Known gaps of
+this kind: tests renamed after discovery but before they run (for example through a
+patched `TestLoader` and a `setUpClass` that swaps `_testMethodName`), and a test
+`id` overridden in a helper class, can move one test's outcome to another id.
+Standard library only.
 """
 
 import hashlib

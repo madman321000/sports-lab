@@ -106,12 +106,24 @@ only the runtime check catches (for example `cls.run` replaced in `setUpClass`).
 
 ## 5. Finish line for review
 
-To make review converge, the evasions this module must catch are exactly the tests in
-section 3. A reviewer finding is **major** only if it defeats one of those cases, or
-hides a test's outcome from the recorder without the head code touching anything
-section 2's static additions flag. Any other new evasion is **minor**, and is fixed
-or added to the known gaps in the module docstring. The same rule applies to
-`sabotage.py` from now on.
+To make review converge, the evasions this module must catch are exactly the listed
+cases: the tests in section 3, and the evasion tests added during review
+(`TestRecorderEvasions*` in `tests/test_harness_test_runs.py`). A reviewer finding is
+**major** only if it defeats one of those listed cases as written. Any new evasion is
+**minor**, however it works, and is fixed or added to the known gaps in the module
+docstring; the owner decides whether a minor joins the list, as a new test, in a
+later PR.
+
+In particular, code that runs inside the test process and reaches the recorder, the
+test loader, or test objects through Python's runtime (patching unittest classes,
+renaming tests or overriding their ids, introspection) is a documented limit of an
+in-process recorder, not a major finding. Correctness, safety, spec mismatches,
+false positives, and test quality are judged by their impact as usual. The same rule
+applies to `sabotage.py`.
+
+(Narrowed by the owner on 2026-11-29, after review round 4. The first version also
+counted as major any evasion that hid an outcome without touching a name the static
+additions flag, which in-process code can always do, so review could not end.)
 
 ## 6. Protected-path impacts
 
