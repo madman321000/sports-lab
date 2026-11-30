@@ -212,6 +212,20 @@ class TestBuildBundle(BundleCase):
         with self.assertRaisesRegex(BundleError, "changed while the checks ran"):
             self.build()
 
+    def test_bundle_refuses_head_moved_by_checks(self):
+        self.write("tests/test_commits.py",
+                   "import subprocess, unittest\n\n\nclass TestCommits(unittest.TestCase):\n"
+                   "    def test_commit(self):\n"
+                   "        subprocess.run(['git', '-c', 'user.name=T', '-c',\n"
+                   "                        'user.email=t@example.invalid', '-c',\n"
+                   "                        'commit.gpgsign=false', 'commit', '-q',\n"
+                   "                        '--allow-empty', '-m', 'moved'], check=False)\n"
+                   "        self.assertTrue(True)\n")
+        head = self.commit("a test that moves the head")
+        with self.assertRaisesRegex(BundleError, "changed while the checks ran"):
+            self.build()
+        self.assertNotEqual(git(self.repo, "rev-parse", "HEAD"), head)  # it did move
+
     def test_bundle_refuses_wrong_branch(self):
         self.head_with_docs()
         git(self.repo, "switch", "-q", "main")
