@@ -14,10 +14,11 @@ its verdict file (`{"reviewer": NAME, "findings": [{"severity", "path",
 exactly the bundle stored for its run, and `worktree` to have `agent/<run-id>`
 checked out, clean (untracked files included), at the bundle's head, both before and
 after the review. It then stores a `ReviewRecord` as its own file,
-`<private>/reviews/<run-id>/review-<round>.json` (mode 0600, created exclusively,
-never overwritten; rounds count up from 1), beside `bundle.json`, so rebuilding the
-bundle for a new head keeps earlier records (owner decision, see the M0b spec).
-A reviewer that raises records nothing.
+`<private>/reviews/<run-id>/review-<round>.json` (mode 0600, written whole through
+a temporary file and a hard link, never overwritten; rounds count up from 1),
+beside `bundle.json`, so rebuilding the bundle for a new head keeps earlier records
+(owner decision, see the M0b spec). A reviewer that raises records nothing, and a
+review that loses a race for its round raises `ReviewError`.
 
 `review_status(bundle, head_sha, *, private_dir)` is `complete` only when the bundle
 and the latest record are both for exactly `head_sha` and that record has no
@@ -36,6 +37,7 @@ import dataclasses
 import json
 import os
 import re
+import secrets
 import stat
 import time
 from dataclasses import dataclass
@@ -200,13 +202,18 @@ def parse_findings(text: str) -> tuple[str, list[ReviewFinding]]:
 # --- the reviewer's sandbox (an allowlist, not a sandbox: see policy.py) --------------
 
 
-def reviewer_policy(worktree: str | Path, private_dir: str | Path | None) -> Policy:
-    """Read inside the worktree, write nothing, run only `python3 -m unittest`."""
+def reviewer_policy(worktree: str | Path, private_dir: str | Path) -> Policy:
+    """Read inside the worktree, write nothing, run only `python3 -m unittest`.
+
+    `private_dir` is required: Policy treats None as "no private directory to deny".
+    """
+    if not isinstance(private_dir, (str, Path)) or not str(private_dir):
+        raise ValueError("reviewer_policy needs the private directory to deny")
     return Policy(worktree, read_allow=["*"], write_allow=[], command_allow=REVIEWER_COMMANDS,
                   mode=ApprovalMode.DENY, private_dir=private_dir)
 
 
-def reviewer_tools(worktree: str | Path, private_dir: str | Path | None) -> ToolRegistry:
+def reviewer_tools(worktree: str | Path, private_dir: str | Path) -> ToolRegistry:
     registry = ToolRegistry()
     for tool in builtin_tools(worktree, reviewer_policy(worktree, private_dir)):
         registry.register(tool)
@@ -270,16 +277,23 @@ def record_review(bundle: ReviewBundle, reviewer: Reviewer, *, worktree: str | P
     run_dir = bundle_dir(private_dir, bundle.run_id)
     target = run_dir / f"review-{number}.json"
     _refuse_links(run_dir.parent, run_dir)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    # Write a temporary file, then hard-link it to the final name: the record appears
+    # whole or not at all, and linking fails rather than overwrite an existing round.
+    tmp = run_dir / f".review-{number}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
             handle.write(record.to_json())
             handle.flush()
             os.fsync(handle.fileno())
-    except BaseException:
-        os.unlink(target)
-        raise
+        try:
+            os.link(tmp, target, follow_symlinks=False)
+        except FileExistsError:
+            raise ReviewError(f"round {number} was recorded by another review at the same "
+                              f"time; record again") from None
+    finally:
+        os.unlink(tmp)
     return record
 
 
