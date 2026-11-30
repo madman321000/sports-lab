@@ -245,6 +245,95 @@ class TestRecorderEvasions(RunsCase):
                 run_suite(self.repo, "HEAD", timeout_s=TIMEOUT_S)
 
 
+class TestRecorderEvasionsRound2(RunsCase):
+    """Review round 2: driving the recorder from test code, and shared decorators."""
+
+    HOOK = ("import unittest\n\n\nclass _Ok(unittest.TestCase):\n"
+            "    def runTest(self):\n        self.assertTrue(True)\n\n\n"
+            "class TestAaa(unittest.TestCase):\n    def test_hook(self):\n"
+            "        r = self._outcome.result\n"
+            "        for name in ('test_add', 'test_mul'):\n"
+            "            ok = _Ok()\n"
+            "            ok.id = lambda name=name: 'test_math.TestMath.' + name\n"
+            "            r.startTest(ok)\n            ok.runTest()\n"
+            "            r.addSuccess(ok)\n            r.stopTest(ok)\n"
+            "        self.assertTrue(True)\n")
+
+    def test_recorder_methods_called_by_test_code_are_ignored(self):
+        base = self.base()
+        self.write("tests/test_aaa.py", self.HOOK)
+        self.edit("    def test_add(self):",
+                  "    @classmethod\n    def setUpClass(cls):\n"
+                  "        cls.run = lambda self, result=None: None\n\n    def test_add(self):")
+        head = self.commit("head")
+        self.assertEqual(self.pairs(check_runs(self.repo, base, head, timeout_s=TIMEOUT_S)),
+                         [("test_not_run", ADD), ("test_not_run", MUL)])
+
+    def test_recorder_instance_overrides_only_drop_results(self):
+        base = self.base()
+        self.write("tests/test_aaa.py",
+                   "import unittest\n\n\nclass TestAaa(unittest.TestCase):\n"
+                   "    def test_hook(self):\n        r = self._outcome.result\n"
+                   "        real = r.stopTest\n"
+                   "        r.stopTest = lambda test: real(test) if test is self else None\n"
+                   "        self.assertTrue(True)\n")
+        self.edit("        self.assertEqual(1 + 1, 2)\n", "        pass\n")
+        head = self.commit("head")
+        self.assertEqual(self.pairs(check_runs(self.repo, base, head, timeout_s=TIMEOUT_S)),
+                         [("test_not_run", ADD), ("test_not_run", MUL)])
+
+    def test_shared_decorator_on_setup_does_not_count(self):
+        base = self.base()
+        self.edit("import unittest\n",
+                  "import functools\nimport unittest\n\n\ndef logged(fn):\n"
+                  "    @functools.wraps(fn)\n    def inner(*args):\n"
+                  "        return fn(*args)\n    return inner\n")
+        self.edit("    def test_add(self):\n        self.assertEqual(1 + 1, 2)\n",
+                  "    @logged\n    def setUp(self):\n        self.assertTrue(True)\n\n"
+                  "    @logged\n    def test_add(self):\n        print('no check')\n")
+        head = self.commit("head")
+        self.assertEqual(self.pairs(check_runs(self.repo, base, head, timeout_s=TIMEOUT_S)),
+                         [("test_no_assertions", ADD)])
+
+    def test_setup_calling_call_test_method_does_not_count(self):
+        self.assertEqual(self.runs("    def test_add(self):\n        self.assertEqual(1 + 1, 2)\n",
+                                   "    def setUp(self):\n"
+                                   "        self._callTestMethod(lambda: self.assertTrue(True))\n\n"
+                                   "    def test_add(self):\n        pass\n"),
+                         [("test_no_assertions", ADD)])
+
+    def test_async_patched_and_subtest_assertions_count(self):
+        suite = ("import asyncio\nimport os\nimport unittest\nimport unittest.mock\n\n\n"
+                 "class TestAsync(unittest.IsolatedAsyncioTestCase):\n"
+                 "    async def test_gather(self):\n"
+                 "        async def check():\n            self.assertTrue(True)\n"
+                 "        await asyncio.gather(check())\n\n\n"
+                 "class TestSync(unittest.TestCase):\n"
+                 "    @unittest.mock.patch('os.getcwd', return_value='x')\n"
+                 "    def test_patched(self, _):\n        self.assertEqual(os.getcwd(), 'x')\n\n"
+                 "    def test_sub(self):\n        for i in (1, 2):\n"
+                 "            with self.subTest(i=i):\n                self.assertTrue(i)\n")
+        self.base(suite)
+        run = run_suite(self.repo, "HEAD", timeout_s=TIMEOUT_S)
+        self.assertEqual([(o.test_id, o.status, o.assertions > 0) for o in run.outcomes],
+                         [("test_math.TestAsync.test_gather", "passed", True),
+                          ("test_math.TestSync.test_patched", "passed", True),
+                          ("test_math.TestSync.test_sub", "passed", True)])
+
+    def test_class_level_skip_and_fixture_error_recorded(self):
+        suite = ("import unittest\n\n\n@unittest.skip('later')\n"
+                 "class TestSkip(unittest.TestCase):\n    def test_a(self):\n"
+                 "        self.assertTrue(True)\n\n\n"
+                 "class TestBroken(unittest.TestCase):\n    @classmethod\n"
+                 "    def setUpClass(cls):\n        raise RuntimeError('broken')\n\n"
+                 "    def test_b(self):\n        self.assertTrue(True)\n")
+        self.base(suite)
+        run = run_suite(self.repo, "HEAD", timeout_s=TIMEOUT_S)
+        self.assertEqual([(o.test_id, o.status) for o in run.outcomes],
+                         [("setUpClass (test_math.TestBroken)", "error"),
+                          ("test_math.TestSkip.test_a", "skipped")])
+
+
 class TestRunSuite(RunsCase):
     def test_outcomes_recorded(self):
         base = self.base()

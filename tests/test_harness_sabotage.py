@@ -730,6 +730,15 @@ class TestRecorderTampering(SabotageCase):
             "f_back": "import unittest\n\n\ndef up(frame):\n    return frame.f_back\n",
             "tb_frame": "import unittest\n\n\ndef up(tb):\n    return tb.tb_frame\n",
             "__closure__": "import unittest\n\n\ndef cells(fn):\n    return fn.__closure__\n",
+            "traceback.walk_stack": ("import traceback\nimport unittest\n"
+                                     "W = traceback.walk_stack(None)\n"),
+            "sys._current_frames": "import sys\nimport unittest\nC = sys._current_frames()\n",
+            "inspect.getargvalues": ("import inspect\nimport unittest\n"
+                                     "A = inspect.getargvalues\n"),
+            "inspect.getclosurevars": ("import inspect\nimport unittest\n"
+                                       "V = inspect.getclosurevars\n"),
+            "aliased inspect": "import inspect as i\nimport unittest\nF = i.currentframe()\n",
+            "_outcome": "import unittest\n\n\ndef result(case):\n    return case._outcome\n",
         }
         for label, new in cases.items():
             with self.subTest(label):
