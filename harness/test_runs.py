@@ -31,8 +31,9 @@ that cannot be exported (unsafe or clashing paths, more than MAX_EXPORT_BYTES).
 Limits: the recorder shares a process with the code under test, so code written to
 fool it can, for example by reading the key through frame or `gc` introspection
 (the static check flags references to the recorder, `TestResult`, tracing hooks, and
-frame and `gc` introspection); plain `assert` statements are not counted, only `TestCase` methods; honest
-renames show up as `test_not_run`. This is a tripwire for the review and the owner.
+frame and `gc` introspection); plain `assert` statements are not counted, only
+`TestCase` methods; honest renames show up as `test_not_run`. This is a tripwire for
+the review and the owner.
 """
 
 from __future__ import annotations
