@@ -31,8 +31,15 @@ Only these exist. Do not assume a command exists until it is listed here.
 - Continue milestone work: run `/next` in Claude Code (`.claude/skills/next/SKILL.md`).
 - Harness smoke test (toy repo with a failing test: run tests and summarize): `python3 -m harness smoke`
 - Harness session with the scripted fake model in a new `agent/<run-id>` worktree (needs `SPORTS_LAB_PRIVATE_DIR`): `python3 -m harness run --task TEXT --fake-script FILE`
+- Owner-only publish pipeline (needs `SPORTS_LAB_PRIVATE_DIR`; `--repo` defaults to the session worktree):
+  - Commit the session: `python3 -m harness commit --run-id ID`
+  - Run an eval suite against the baseline: `python3 -m harness eval --suite FILE` (`--save-baseline` replaces the baseline)
+  - Build the review bundle: `python3 -m harness bundle --run-id ID [--suite FILE]`
+  - Record a reviewer's verdict: `python3 -m harness review --run-id ID --record FILE`
+  - Acknowledge sabotage findings: `python3 -m harness acknowledge --run-id ID FINDING_ID...`
+  - Publish the reviewed head: `python3 -m harness publish --run-id ID [--dry-run]`
 
-TODO, not built yet: install, lint, run harness, run evals.
+TODO, not built yet: install, lint.
 
 ## Hard rules
 
