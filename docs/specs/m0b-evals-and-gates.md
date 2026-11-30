@@ -121,6 +121,18 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
      no force, no `--no-verify`) and runs `gh pr create` with the sanitized body.
      `--dry-run` prints the body and the push it would do. It never posts
      `/approve`, labels, or merges, and it is never exposed as an agent tool.
+   - Implementation notes (within this design): every refusal reason is collected
+     and reported together. The stored bundle must be for the current head, and the
+     push sends that exact commit (`<head>:refs/heads/agent/<run-id>`).
+     `core.hooksPath` must be `.githooks` with a `pre-push` hook (and `pre-commit`
+     for `commit_session`). A failing `protected` check refuses like any other check,
+     so agent changes to protected paths never publish. Sabotage acknowledgements
+     follow open question 4: `<private>/reviews/<run-id>/acknowledged.json`, written
+     by the owner (`acknowledge`), naming findings by `finding_id` (a hash of the
+     finding) and bound to the bundle's head. The bundle's count summaries block when
+     the hidden-grader summary counts any `failed`, `regressed`, or `missing`, or the
+     eval summary counts any `regressed` or `missing`; module 7 fills them with those
+     key names.
 
 7. **cli** (`harness/__main__.py`): `python3 -m harness eval --suite FILE`,
    `python3 -m harness bundle --run-id ID`, `python3 -m harness review --run-id ID
