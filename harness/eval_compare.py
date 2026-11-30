@@ -222,7 +222,8 @@ def _read_spec(path: Path) -> Any:
                          f"{type(exc).__name__}: {exc}") from None
 
 
-def _grader(spec: Any, where: str) -> Grader:
+def grader_from_spec(spec: Any, where: str) -> Grader:
+    """Build one module-1 grader from a declarative spec; ValueError names `where`."""
     if not isinstance(spec, dict) or not isinstance(spec.get("type"), str):
         raise ValueError(f"{where}: each grader must be an object with a string 'type'")
     kind = spec["type"]
@@ -275,6 +276,6 @@ def load_hidden_graders(private_dir: str | Path) -> dict[str, list[Grader]]:
             raise ValueError(f"two hidden grader specs for one task id (ignoring case): "
                              f"{entry.name}")
         folded.add(match["task_id"].casefold())
-        hidden[match["task_id"]] = [_grader(g, f"{entry.name}[{i}]")
+        hidden[match["task_id"]] = [grader_from_spec(g, f"{entry.name}[{i}]")
                                     for i, g in enumerate(items)]
     return hidden
