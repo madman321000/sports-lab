@@ -76,12 +76,14 @@ class PublishCase(unittest.TestCase):
         git(self.repo, "config", "user.name", "Test")
         git(self.repo, "config", "user.email", "test@example.invalid")
         git(self.repo, "config", "core.hooksPath", ".githooks")
+        git(self.repo, "config", "commit.gpgsign", "false")
         git(self.repo, "remote", "add", "origin", str(self.remote))
         hooks = self.repo / ".githooks"
         hooks.mkdir()
         for name in ("pre-commit", "pre-push"):
             self.write_hook(name, 0)
         (self.repo / "README.md").write_text("toy\n")
+        (self.repo / ".gitignore").write_text("*.pyc\n__pycache__/\n")
         self.base_sha = self.commit("base")
         git(self.repo, "push", "-q", "origin", "main")
         git(self.repo, "switch", "-q", "-c", BRANCH)
@@ -275,7 +277,40 @@ class TestRefusals(PublishCase):
                 shutil.rmtree(self.private, ignore_errors=True)
                 self.ready()  # the bundle's own checks claim all is well
                 # On a case-insensitive file system the path may be listed as .github.
-                self.assert_refused("protected paths or adds files under scripts/")
+                self.assert_refused("gitleaks config, or adds files under scripts/")
+
+    def test_refuses_gitleaks_config_in_branch(self):
+        for path in (".gitleaks.toml", "docs/.GitleaksIgnore"):
+            with self.subTest(path=path):
+                target = self.repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("[allowlist]\n")
+                self.head_sha = self.commit(f"add {path}")
+                shutil.rmtree(self.private, ignore_errors=True)
+                self.ready()
+                self.assert_refused(path)
+
+    def test_refuses_ignored_files_the_hooks_could_load(self):
+        self.ready()
+        for path in ("scripts/argparse.pyc", ".githooks/post-checkout", ".gitleaksignore"):
+            with self.subTest(path=path):
+                target = self.repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("planted\n")
+                self.assert_refused("hooks could load", path)
+                target.unlink()
+
+    def test_bytecode_cache_in_hook_dirs_allowed(self):
+        self.ready()
+        cache = self.repo / "scripts" / "__pycache__"
+        cache.mkdir(parents=True)
+        (cache / "guard.cpython-311.pyc").write_bytes(b"cache")
+        self.assertTrue(self.run_publish(dry_run=True).body)
+
+    def test_refuses_extra_remote(self):
+        self.ready()
+        git(self.repo, "remote", "add", "upstream", str(self.remote))
+        self.assert_refused("remote", "upstream")
 
     def test_refuses_bundle_built_against_another_base(self):
         first = self.head_sha
@@ -472,7 +507,23 @@ class TestCommitSession(PublishCase):
             commit_session(self.repo, RUN_ID)
         log = self.hook_log.read_text()
         self.assertIn("PATH=", log)
+        self.assertIn("PYTHONPYCACHEPREFIX=", log)
         self.assertNotIn(canary, log)
+
+    def test_commit_session_refuses_ignored_files_the_hooks_could_load(self):
+        (self.repo / "agent.md").write_text("agent work\n")
+        before = self.head_sha
+        for path in ("scripts/argparse.pyc", ".githooks/post-commit", "sub/.gitleaks.toml"):
+            with self.subTest(path=path):
+                target = self.repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("planted\n")
+                with self.assertRaises(PublishError) as ctx:
+                    commit_session(self.repo, RUN_ID)
+                self.assertIn(path, str(ctx.exception))
+                self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+                self.assertEqual(self.hook_log.read_text(), "", "no hook may run")
+                target.unlink()
 
 
 if __name__ == "__main__":
