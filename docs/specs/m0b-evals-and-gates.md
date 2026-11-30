@@ -64,6 +64,10 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
    - Python files are compared with `ast` where they parse; otherwise line rules.
      The check is a tripwire, not proof: findings go to the review and the owner.
 
+3b. **test-runs** (`harness/test_runs.py`): the runtime sabotage check, specified in
+   `docs/specs/m0b-sabotage-runtime.md` (approved 2026-11-29), which also adds its
+   findings to module 4 and sets the review finish line for the sabotage modules.
+
 4. **bundle** (`harness/bundle.py`): the local review bundle.
    - `ensure_private_layout` gains `evals/`, `graders/`, and `reviews/`.
    - `ReviewBundle(run_id, branch, base_sha, head_sha, diff_stat, checks,

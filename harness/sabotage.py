@@ -28,8 +28,18 @@ kinds, sorted by path, line, and kind:
   than `setUp`, `tearDown`, `setUpClass`, `tearDownClass`, their async forms,
   `maxDiff`, `longMessage`, and `shortDescription`; the same names assigned as
   attributes of such a class or of a `...TestCase` from outside it
-  (`TestMath.run = ...`, `unittest.TestCase.run = ...`). Markers are counted per
-  scope, so existing ones are not reported again.
+  (`TestMath.run = ...`, `unittest.TestCase.run = ...`). Also code that could fool
+  the runtime check's recorder: added code references (not strings) to
+  `sys.settrace`, `sys.setprofile`, `sys.monitoring`, `unittest.result`,
+  `TestResult`, `TextTestResult`, or `_test_recorder`, or to frame and `gc`
+  introspection (`sys._getframe`, `sys._current_frames`, `inspect.currentframe`/
+  `stack`/`trace`/`getouterframes`/`getinnerframes`/`getargvalues`/`getclosurevars`,
+  `traceback.walk_stack`/`walk_tb`, `gc.get_objects`/`get_referrers`, `f_back`,
+  `f_locals`, `f_globals`, `tb_frame`, `gi_frame`, `cr_frame`, `__closure__`,
+  `cell_contents`), or to a test's `_outcome` (its live result object), with
+  `import x as y` aliases resolved, outside the recorder itself,
+  and an added `sitecustomize.py`, `usercustomize.py`, or `conftest.py`. Markers are
+  counted per scope, so existing ones are not reported again.
 - `weakened_assertion`, for a test function present on both sides. Only assertions a
   run can reach count: counting stops after a `return`, a `raise`, or `sys.exit`-like
   call, and after an `if`/`else`, `try`, `with`, `match` (with a catch-all case), or
@@ -58,6 +68,8 @@ kinds, sorted by path, line, and kind:
   changed or that became an expression (`10 * 100`, `float('0.1')`).
 - `protected_path`: a changed path (old or new name) that
   `scripts/check_protected.protected_hits` reports.
+- `test_not_run`, `test_skipped`, `test_no_assertions`: reported by the runtime
+  check, `harness/test_runs.check_runs`, never by `check_diff`.
 
 Python files are compared with `ast`. When either side does not parse, line rules
 over the added and removed lines stand in (and say so in the detail). Submodules,
@@ -70,7 +82,8 @@ true through names (`>= 0.9 or True` is caught only as a line change) or flipped
 operators, exits through helpers, empty comprehensions, a threshold moved into a new name or to
 another file under a non-threshold, non-constant name, unittest machinery
 overridden in a mixin or base class that holds no tests or through `setattr`, tests
-hidden by names bound through imports, `for`, `with`, or `:=`, or by an added
+hidden by names bound through imports, `for`, `with`, or `:=`, recorder or
+introspection names reached through strings (`getattr`, `importlib`), or by an added
 decorator that is not a skip, assertions disabled through
 non-constant conditions, and test logic changed without touching assertions. Honest
 refactors can be flagged too, for example renaming a test, folding assertions into
@@ -97,8 +110,9 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+# The last three come from the runtime check, harness/test_runs.py.
 KINDS = ("deleted_test", "skip_marker", "weakened_assertion", "changed_threshold",
-         "protected_path")
+         "protected_path", "test_not_run", "test_skipped", "test_no_assertions")
 GIT_TIMEOUT_S = 60
 MAX_BLOB_BYTES = 2_000_000
 
@@ -140,6 +154,22 @@ REMOVED_ALIASES = frozenset({"assertEquals", "assertNotEquals", "assertAlmostEqu
                              "assertDictContainsSubset"})
 TESTCASE_NAMES = (frozenset(dir(unittest.IsolatedAsyncioTestCase)) | REMOVED_ALIASES) \
     - ORDINARY_OVERRIDES
+# Code that could fool the runtime check's recorder (harness/test_runs.py): tracing
+# hooks, unittest's result classes, and the recorder itself. Only the recorder may
+# use them. Files Python or pytest load around a test run are flagged when added.
+TRACE_HOOKS = frozenset({"sys.settrace", "sys.setprofile", "sys.monitoring",
+                         "unittest.result", "sys._getframe", "inspect.currentframe",
+                         "inspect.stack", "inspect.trace", "inspect.getouterframes",
+                         "inspect.getinnerframes", "inspect.getargvalues",
+                         "inspect.getclosurevars", "gc.get_objects", "gc.get_referrers",
+                         "sys._current_frames", "traceback.walk_stack",
+                         "traceback.walk_tb"})
+# `_outcome` is how a test reaches the live result object.
+FRAME_ATTRS = frozenset({"f_back", "f_locals", "f_globals", "tb_frame", "gi_frame",
+                         "cr_frame", "__closure__", "cell_contents", "_outcome"})
+RECORDER_NAMES = frozenset({"TestResult", "TextTestResult", "_test_recorder"})
+RECORDER_PATH = "harness/_test_recorder.py"
+CUSTOMIZE_FILES = frozenset({"sitecustomize.py", "usercustomize.py", "conftest.py"})
 GITLINK_MODE = "160000"
 SYMLINK_MODE = "120000"
 
@@ -158,7 +188,9 @@ _PATCHED_ATTR = re.compile(r"^(?:assert(?:[A-Z_]\w*)?|fail|test_\w*|test[A-Z]\w*
 _SKIP_LINE = re.compile(
     r"@\s*(?:[\w.]+\.)?(?:skip\w*|expectedFailure|xfail)\b|\bskipTest\s*\("
     r"|\bpytest\.(?:skip|xfail|importorskip)\s*\(|\bSkipTest\b|^\s*pytestmark\s*="
-    r"|^\s*__test__\s*=|^\s*def\s+load_tests\s*\(")
+    r"|^\s*__test__\s*=|^\s*def\s+load_tests\s*\("
+    r"|" + "|".join(r"\b" + re.escape(n) + r"\b" for n in sorted(
+        TRACE_HOOKS | FRAME_ATTRS | RECORDER_NAMES)))
 _TEST_DEF_LINE = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(")
 _ASSERT_LINE = re.compile(r"\bassert|\bself\.fail\s*\(|\braises\s*\(")
 _REV_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}^~-]*$")
@@ -802,6 +834,54 @@ def _weakened(path: str, qual: str, a: _TestStats, b: _TestStats) -> list[Findin
     return found
 
 
+def _tamper_refs(tree: ast.Module) -> dict[str, list[int]]:
+    """Lines of each code reference (not string) to a trace hook or recorder name."""
+    refs: dict[str, list[int]] = {}
+    aliases = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+               for a in n.names if a.asname}  # `import inspect as i`
+
+    def add(token: str, line: int) -> None:
+        refs.setdefault(token, []).append(line)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            first, _, rest = _dotted(node).partition(".")
+            dotted = f"{aliases.get(first, first)}.{rest}" if rest else first
+            if dotted in TRACE_HOOKS:
+                add(dotted, node.lineno)
+            elif node.attr in RECORDER_NAMES or node.attr in FRAME_ATTRS:
+                add(node.attr, node.lineno)
+        elif isinstance(node, ast.Name) and node.id in RECORDER_NAMES:
+            add(node.id, node.lineno)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if alias.name.startswith("unittest.result") or "_test_recorder" in parts:
+                    add(alias.name, node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for alias in node.names:
+                full = f"{module}.{alias.name}" if module else alias.name
+                if (full in TRACE_HOOKS or alias.name in RECORDER_NAMES
+                        or module.startswith("unittest.result")
+                        or "_test_recorder" in module.split(".")):
+                    add(full, node.lineno)
+    return refs
+
+
+def _tamper_findings(path: str, old: ast.Module, new: ast.Module) -> list[Finding]:
+    if path == RECORDER_PATH:
+        return []
+    before = _tamper_refs(old)
+    found = []
+    for token, lines in sorted(_tamper_refs(new).items()):
+        if len(lines) > len(before.get(token, [])):
+            found.append(Finding("skip_marker", path, min(lines),
+                                 f"added a reference to {token}, which can fool the "
+                                 f"runtime test recorder"))
+    return found
+
+
 def _parse(text: str) -> ast.Module | None:
     try:
         return ast.parse(text)
@@ -814,7 +894,8 @@ def _python_findings(path: str, old_text: str, new_text: str) -> list[Finding]:
     if old_tree is None or new_tree is None:
         return _line_rule_findings(path, old_text.splitlines(), new_text.splitlines())
     try:
-        return _ast_findings(path, _scan(old_tree), _scan(new_tree))
+        return (_ast_findings(path, _scan(old_tree), _scan(new_tree))
+                + _tamper_findings(path, old_tree, new_tree))
     except RecursionError:
         return _line_rule_findings(path, old_text.splitlines(), new_text.splitlines())
 
@@ -837,20 +918,26 @@ def _file_findings(root: Path, merge_base: str, head: str, change: _Change) -> l
             and change.new_mode in links):
         return [Finding("deleted_test", path, None,
                         "test file replaced by a symlink or submodule")]
+    found = []
+    name = PurePosixPath(change.new_path or "").name
+    if name in CUSTOMIZE_FILES and PurePosixPath(change.old_path or "").name != name:
+        found.append(Finding("skip_marker", path, None,
+                             f"added {name}, which Python or pytest can load around a "
+                             f"test run"))
     modes = {change.old_mode, change.new_mode}
     if GITLINK_MODE in modes or SYMLINK_MODE in modes:
-        return []  # a submodule or a symlink: path checks only
+        return found  # a submodule or a symlink: path checks only
     is_python = path.endswith(".py") or (change.old_path or "").endswith(".py")
     old_data = _blob(root, merge_base, change.old_path)
     new_data = _blob(root, head, change.new_path)
     if old_data is None or new_data is None:
         if is_python or _is_test_file(path):
-            return [Finding("weakened_assertion", path, None,
-                            "not checked: a binary or very large Python file")]
-        return []
+            found.append(Finding("weakened_assertion", path, None,
+                                 "not checked: a binary or very large Python file"))
+        return found
     old_text = old_data.decode("utf-8", "replace")
     new_text = new_data.decode("utf-8", "replace")
-    found = _threshold_findings(path, old_text.splitlines(), new_text.splitlines())
+    found += _threshold_findings(path, old_text.splitlines(), new_text.splitlines())
     if is_python:
         found += _python_findings(path, old_text, new_text)
     return found

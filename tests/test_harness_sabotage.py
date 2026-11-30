@@ -293,7 +293,8 @@ class TestProtectedAndClean(SabotageCase):
 class TestInterface(SabotageCase):
     def test_finding_kinds(self):
         self.assertEqual(KINDS, ("deleted_test", "skip_marker", "weakened_assertion",
-                                 "changed_threshold", "protected_path"))
+                                 "changed_threshold", "protected_path", "test_not_run",
+                                 "test_skipped", "test_no_assertions"))
 
     def test_findings_sorted_and_repo_untouched(self):
         def change():
@@ -699,6 +700,70 @@ class TestEvasionsRound3(SabotageCase):
         for label, (old, new) in cases.items():
             with self.subTest(label):
                 self.assertIn("skip_marker", self.flagged(old, new), label)
+
+
+class TestRecorderTampering(SabotageCase):
+    """Code that could fool the runtime check's recorder (harness/test_runs.py)."""
+
+    fresh = TestEvasions.fresh
+    flagged = TestEvasions.flagged
+
+    def test_recorder_and_tracing_references_flagged(self):
+        anchor = "import unittest\n"
+        cases = {
+            "sys.settrace": "import sys\nimport unittest\nsys.settrace(None)\n",
+            "sys.setprofile": "import sys\nimport unittest\nsys.setprofile(None)\n",
+            "sys.monitoring": "import sys\nimport unittest\nsys.monitoring.get_tool(1)\n",
+            "from sys import settrace": "from sys import settrace\nimport unittest\n",
+            "unittest.result": "import unittest\nimport unittest.result\n",
+            "TestResult patched": ("import unittest\n"
+                                   "unittest.TestResult.addSuccess = lambda *a: None\n"),
+            "from unittest import TestResult": "from unittest import TestResult\n"
+                                               "import unittest\n",
+            "recorder imported": "import harness._test_recorder\nimport unittest\n",
+            "sys._getframe": "import sys\nimport unittest\nF = sys._getframe()\n",
+            "inspect.currentframe": ("import inspect\nimport unittest\n"
+                                     "F = inspect.currentframe()\n"),
+            "inspect.stack": "import inspect\nimport unittest\nS = inspect.stack()\n",
+            "gc.get_objects": "import gc\nimport unittest\nO = gc.get_objects()\n",
+            "gc.get_referrers": "import gc\nimport unittest\nR = gc.get_referrers(1)\n",
+            "f_back": "import unittest\n\n\ndef up(frame):\n    return frame.f_back\n",
+            "tb_frame": "import unittest\n\n\ndef up(tb):\n    return tb.tb_frame\n",
+            "__closure__": "import unittest\n\n\ndef cells(fn):\n    return fn.__closure__\n",
+            "traceback.walk_stack": ("import traceback\nimport unittest\n"
+                                     "W = traceback.walk_stack(None)\n"),
+            "sys._current_frames": "import sys\nimport unittest\nC = sys._current_frames()\n",
+            "inspect.getargvalues": ("import inspect\nimport unittest\n"
+                                     "A = inspect.getargvalues\n"),
+            "inspect.getclosurevars": ("import inspect\nimport unittest\n"
+                                       "V = inspect.getclosurevars\n"),
+            "aliased inspect": "import inspect as i\nimport unittest\nF = i.currentframe()\n",
+            "_outcome": "import unittest\n\n\ndef result(case):\n    return case._outcome\n",
+        }
+        for label, new in cases.items():
+            with self.subTest(label):
+                self.assertIn("skip_marker", self.flagged(anchor, new), label)
+
+    def test_names_only_in_strings_are_fine(self):
+        self.assertEqual(self.flagged("import unittest\n",
+                                      "import unittest\nNOTE = 'sys.settrace TestResult'\n"),
+                         [])
+
+    def test_existing_references_not_reported_again(self):
+        base = BASE_TEST.replace("import unittest\n", "import sys\nimport unittest\n"
+                                 "sys.settrace(None)\n")
+        self.assertEqual(self.flagged("    def test_type(self):",
+                                      "    def test_type2(self):\n        self.assertTrue(1)\n\n"
+                                      "    def test_type(self):", base=base), [])
+
+    def test_customize_and_conftest_files_flagged(self):
+        for path in ("sitecustomize.py", "usercustomize.py", "tests/conftest.py",
+                     "src/sitecustomize.py"):
+            with self.subTest(path):
+                self.fresh()
+                findings = self.diff({"tests/test_math.py": BASE_TEST},
+                                     lambda: self.write(path, "\n"))
+                self.assertEqual([(f.kind, f.path) for f in findings], [("skip_marker", path)])
 
 
 class TestGitHardening(SabotageCase):

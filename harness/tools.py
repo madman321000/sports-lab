@@ -163,18 +163,22 @@ class CommandOutcome:
 
 
 def run_argv(argv: list[str], cwd: Path, *, timeout_s: float,
-             max_output_chars: int) -> CommandOutcome:
+             max_output_chars: int, stdin_data: bytes | None = None) -> CommandOutcome:
     """Run an argv list (no shell) in `cwd` with a minimal environment and a timeout.
 
     Used by `run_command` and by the eval graders, so both run commands the same way.
     Output goes to temporary files, not pipes, so a descendant that escapes the kill
     cannot hold the call open. A new session lets a timeout kill the whole process
-    group. Each stream is capped at half of `max_output_chars`.
+    group. Each stream is capped at half of `max_output_chars`. Standard input is
+    empty, or `stdin_data` when given.
     """
     env = {k: os.environ[k] for k in COMMAND_ENV_KEYS if k in os.environ}
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
+            tempfile.TemporaryFile() as inp:
+        inp.write(stdin_data or b"")
+        inp.seek(0)
         proc = subprocess.Popen(list(argv), cwd=cwd, env=env, shell=False,
-                                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                stdin=inp, stdout=out, stderr=err,
                                 start_new_session=True)
         try:
             proc.wait(timeout=timeout_s)
