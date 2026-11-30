@@ -8,24 +8,31 @@ caller's `GIT_*` variables, with timeouts.
 on `agent/<run-id>` with `git add -A` and `git commit` (hooks run; never
 `--no-verify`). The message is a template (`Agent session <run-id>`) or one short
 line that passes `check_sanitized`, never agent text. `core.hooksPath` must be
-`.githooks`, so the pre-commit guard runs.
+`.githooks`, so the pre-commit guard runs. Because the hooks and the guard run from
+the worktree, it first refuses changes to protected paths (compared ignoring case)
+and new files under `scripts/` (which could shadow modules the guard imports), and
+`git commit` gets a minimal environment, without tokens or keys.
 
-`publish(repo, run_id, private_dir, *, git, gh, remote, base, dry_run)` collects
-every reason to refuse before anything leaves the machine, and refuses when any
-holds: `agent/<run-id>` is not checked out; the tree has uncommitted or untracked
-changes; `core.hooksPath` is not `.githooks` or its `pre-push` hook is missing; no
-bundle is stored, or it is for another head; a local check in the bundle failed
-(the `protected` check included, so agent changes to protected paths never publish);
-a sabotage finding is not acknowledged by the owner for this head; the bundle's
-hidden-grader summary counts any `failed`, `regressed`, or `missing`, or its eval
-summary counts any `regressed` or `missing` (failing eval trials alone are allowed:
-the baseline comparison decides); or `review.review_status` is not `complete` for
-the current head. Otherwise it pushes exactly the reviewed head to
-`refs/heads/agent/<run-id>` on `remote` (no force, so the pre-push hook runs) and runs
-`gh pr create` with a title and body built by `pr_title` and `pr_body` from counts
-only, read by `gh` from standard input. With `dry_run` it refuses the same way but
-only returns what it would push and the PR text. It never posts `/approve`, labels,
-comments, or merges.
+`publish(repo, run_id, private_dir, *, git, gh, base, dry_run)` collects every
+reason to refuse before anything leaves the machine, and refuses when any holds:
+`agent/<run-id>` is not checked out; the tree has uncommitted or untracked changes;
+`core.hooksPath` is not `.githooks` or its `pre-push` hook is missing; no bundle is
+stored, or it is for another head; the bundle's merge base with the head differs
+from that of `origin/<base>` (so the review covered exactly the commits the PR
+proposes); the branch changes protected paths or adds files under `scripts/`; a
+local check in the bundle failed; the sabotage check reports any `protected_path`
+(never acknowledgeable); another sabotage finding is not acknowledged by the owner
+for this head; a count summary has a key outside `SUMMARY_KEYS`; the hidden-grader
+summary counts any `failed`, `regressed`, or `missing`, or the eval summary counts
+any `regressed` or `missing` (failing eval trials alone are allowed: the baseline
+comparison decides); or `review.review_status` is not `complete` for the current
+head. Otherwise it pushes exactly the reviewed head to `refs/heads/agent/<run-id>`
+on `origin` (no force, so the pre-push hook runs) and runs `gh pr create` (which
+resolves the repository from `origin`) with a title and body built by `pr_title` and
+`pr_body` from counts only, read by `gh` from standard input, using the review
+record and acknowledgements the gate checked. With `dry_run` it refuses the same
+way but only returns what it would push and the PR text. It never posts `/approve`,
+labels, comments, or merges.
 
 Owner acknowledgements of sabotage findings live in
 `<private>/reviews/<run-id>/acknowledged.json` (`acknowledge`, `load_acknowledged`),
@@ -50,6 +57,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from harness.bundle import ReviewBundle, bundle_dir, load_bundle
+from harness.policy import _is_protected
 from harness.review import SEVERITIES, ReviewRecord, load_reviews, review_status
 from harness.sabotage import KINDS, Finding
 from harness.workspace import BRANCH_PREFIX, _check_run_id
@@ -62,7 +70,10 @@ ACK_NAME = "acknowledged.json"
 ACK_VERSION = 1
 MAX_ACK_BYTES = 1_000_000
 MAX_MESSAGE_CHARS = 100
+REMOTE = "origin"
+SUMMARY_KEYS = ("passed", "failed", "improved", "same", "regressed", "new", "missing")
 EVAL_BLOCKING = ("regressed", "missing")
+_COMMIT_ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TERM", "SHELL")
 HIDDEN_BLOCKING = ("failed", "regressed", "missing")
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -124,7 +135,11 @@ def pr_title(bundle: ReviewBundle) -> str:
 def _summary_line(label: str, summary: dict[str, int] | None) -> str:
     if summary is None:
         return f"- {label}: not run"
-    parts = ", ".join(f"{key} {summary[key]}" for key in sorted(summary)) or "none"
+    unknown = sorted(set(summary) - set(SUMMARY_KEYS))
+    if unknown:
+        raise ValueError(f"{label} summary has keys outside {SUMMARY_KEYS}: {unknown}")
+    parts = ", ".join(f"{key} {summary[key]}" for key in SUMMARY_KEYS if key in summary)
+    parts = parts or "none"
     return f"- {label}: {parts}"
 
 
@@ -259,12 +274,19 @@ def _env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def _run(argv: list[str], cwd: Path, timeout_s: float,
-         stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def _commit_env() -> dict[str, str]:
+    """A minimal environment for `git commit`, so its hooks see no tokens or keys."""
+    return {k: v for k, v in os.environ.items()
+            if k in _COMMIT_ENV_KEYS or k.startswith("LC_")}
+
+
+def _run(argv: list[str], cwd: Path, timeout_s: float, stdin: bytes | None = None,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(argv, cwd=cwd, input=stdin,
                               stdin=None if stdin is not None else subprocess.DEVNULL,
-                              capture_output=True, env=_env(), timeout=timeout_s,
+                              capture_output=True, env=_env() if env is None else env,
+                              timeout=timeout_s,
                               check=False)
     except subprocess.TimeoutExpired:
         raise PublishError([f"{Path(argv[0]).name} {argv[1]} timed out after "
@@ -312,6 +334,39 @@ def _hook_problem(git: str, root: Path, hook: str) -> str | None:
     return None
 
 
+def _risky_paths(changed: Iterable[str], added: Iterable[str]) -> list[str]:
+    """Protected paths, and new files under `scripts/` (they could shadow modules the
+    guard hooks import), compared ignoring case."""
+    hits = {p for p in changed if _is_protected(p)}
+    hits |= {p for p in added if p.casefold().startswith("scripts/")}
+    return sorted(hits)
+
+
+def _status_paths(git: str, root: Path) -> tuple[list[str], list[str]]:
+    """(every changed or untracked path, the new ones) from `git status`."""
+    out = _run([git, "-C", str(root), "status", "--porcelain=v1", "-z",
+                "--untracked-files=all", "--ignore-submodules=none"], root, GIT_TIMEOUT_S)
+    if out.returncode != 0:
+        raise PublishError([f"git status failed: {_tail(out)}"])
+    entries = out.stdout.decode("utf-8", "surrogateescape").split("\0")
+    changed: list[str] = []
+    added: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, path = entry[:2], entry[3:]
+        changed.append(path)
+        if code == "??" or "A" in code or code[0] in "RC":
+            added.append(path)
+        if code[0] in "RC" and i < len(entries):
+            changed.append(entries[i])  # the old name of a rename or copy
+            i += 1
+    return changed, added
+
+
 def _check_message(message: str) -> str:
     if (not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE_CHARS
             or not message.isprintable()):
@@ -337,8 +392,14 @@ def commit_session(worktree: str | Path, run_id: str, message: str | None = None
         raise PublishError([problem])
     if not status:
         raise PublishError(["nothing to commit"])
+    risky = _risky_paths(*_status_paths(git, root))
+    if risky:
+        # The hooks run from this tree, so changed hooks or guard code would run here.
+        raise PublishError([f"the session changes protected paths or adds files under "
+                            f"scripts/; not committing: {risky}"])
     _git(git, root, "add", "-A")
-    proc = _run([git, "-C", str(root), "commit", "-q", "-m", message], root, HOOK_TIMEOUT_S)
+    proc = _run([git, "-C", str(root), "commit", "-q", "-m", message], root, HOOK_TIMEOUT_S,
+                env=_commit_env())
     if proc.returncode != 0:
         raise PublishError([f"git commit failed (the pre-commit hook may have refused it): "
                             f"{_tail(proc)}"])
@@ -348,18 +409,46 @@ def commit_session(worktree: str | Path, run_id: str, message: str | None = None
 # --- publish ------------------------------------------------------------------------
 
 
-def _gate(bundle: ReviewBundle, head: str, private_dir: str | Path) -> list[str]:
+def _merge_base(git: str, root: Path, a: str, b: str) -> str | None:
+    proc = _run([git, "-C", str(root), "merge-base", a, b], root, GIT_TIMEOUT_S)
+    return proc.stdout.decode().strip() if proc.returncode == 0 else None
+
+
+def _gate(git: str, root: Path, bundle: ReviewBundle, head: str, base: str,
+          private_dir: str | Path) -> tuple[list[str], ReviewRecord | None, set[str]]:
+    """(reasons to refuse, the latest review record, acknowledged finding ids)."""
     reasons = []
     if bundle.head_sha != head:
         reasons.append(f"the stored bundle is for head {bundle.head_sha[:7]}, not the current "
                        f"head {head[:7]}; rebuild it")
+    # The review covers the bundle's merge base to head; the PR covers the merge base
+    # with the remote base branch. They must be the same commits.
+    tracking = f"refs/remotes/{REMOTE}/{base}"
+    pr_base = _merge_base(git, root, tracking, head)
+    if pr_base is None:
+        reasons.append(f"no merge base of {tracking} and the head; run git fetch {REMOTE}")
+    else:
+        if _merge_base(git, root, bundle.base_sha, head) != pr_base:
+            reasons.append(f"the bundle was built against another base than {REMOTE}/{base}; "
+                           f"rebuild it with base {REMOTE}/{base}")
+        out = _git(git, root, "diff", "--name-status", "--no-renames", "-z", pr_base, head)
+        parts = out.split("\0")
+        pairs = list(zip(parts[0::2], parts[1::2]))
+        risky = _risky_paths([p for _, p in pairs], [p for s, p in pairs if s == "A"])
+        if risky:
+            reasons.append(f"the branch changes protected paths or adds files under "
+                           f"scripts/: {risky}")
     reasons += [f"local check {name} failed" for name, check in bundle.checks.items()
                 if not check.ok]
+    if any(f.kind == "protected_path" for f in bundle.sabotage_findings):
+        reasons.append("the sabotage check reports protected paths; agent changes to "
+                       "protected paths never publish, acknowledged or not")
     try:
         acked = load_acknowledged(private_dir, bundle)
     except ValueError as exc:
         reasons.append(str(exc))
         acked = set()
+    acked &= {finding_id(f) for f in bundle.sabotage_findings}
     unacked = [f for f in bundle.sabotage_findings if finding_id(f) not in acked]
     if unacked:
         kinds = ", ".join(sorted({f.kind for f in unacked}))
@@ -367,11 +456,16 @@ def _gate(bundle: ReviewBundle, head: str, private_dir: str | Path) -> list[str]
                        f"for this head ({kinds})")
     for label, summary, blocking in (("eval", bundle.eval_summary, EVAL_BLOCKING),
                                      ("hidden grader", bundle.hidden_summary, HIDDEN_BLOCKING)):
+        unknown = sorted(set(summary or ()) - set(SUMMARY_KEYS))
+        if unknown:
+            reasons.append(f"{label} summary has keys outside {SUMMARY_KEYS}: {unknown}")
         for key in blocking:
             if summary and summary.get(key):
                 reasons.append(f"{label} summary counts {summary[key]} {key}")
+    record = None
     try:
         status = review_status(bundle, head, private_dir=private_dir)
+        records = load_reviews(private_dir, bundle.run_id)
     except ValueError as exc:
         reasons.append(f"the review records cannot be read: {exc}")
     else:
@@ -379,17 +473,16 @@ def _gate(bundle: ReviewBundle, head: str, private_dir: str | Path) -> list[str]
             reasons.append(f"the independent review is {status.state} for head {head[:7]} "
                            f"(rounds {status.rounds}, blocker {status.blockers}, "
                            f"major {status.majors})")
-    return reasons
+        record = records[-1] if records else None
+    return reasons, record, acked
 
 
 def publish(repo: str | Path, run_id: str, private_dir: str | Path, *, git: str = "git",
-            gh: str = "gh", remote: str = "origin", base: str = "main",
-            dry_run: bool = False) -> PublishResult:
+            gh: str = "gh", base: str = "main", dry_run: bool = False) -> PublishResult:
     """Refuse, or push the reviewed head of `agent/<run-id>` and open a sanitized PR."""
     _check_run_id(run_id)
-    for what, name in (("remote", remote), ("base", base)):
-        if not isinstance(name, str) or not _NAME_RE.match(name) or ".." in name:
-            raise ValueError(f"{what} must be a simple name: {name!r}")
+    if not isinstance(base, str) or not _NAME_RE.match(base) or ".." in base:
+        raise ValueError(f"base must be a simple branch name: {base!r}")
     root = _toplevel(git, repo)
     branch = BRANCH_PREFIX + run_id
     reasons = []
@@ -409,14 +502,14 @@ def publish(repo: str | Path, run_id: str, private_dir: str | Path, *, git: str 
         reasons.append(f"no review bundle is stored for run {run_id}; build it first")
     except ValueError as exc:
         reasons.append(f"the stored bundle cannot be read: {exc}")
+    record, acked = None, set()
     if bundle is not None:
-        reasons += _gate(bundle, head, private_dir)
-    if reasons or bundle is None:
-        raise PublishError(reasons)
+        found, record, acked = _gate(git, root, bundle, head, base, private_dir)
+        reasons += found
+    if reasons or bundle is None or record is None:
+        raise PublishError(reasons or ["no review record"])
 
-    record = load_reviews(private_dir, run_id)[-1]
-    acked = load_acknowledged(private_dir, bundle) & {finding_id(f)
-                                                      for f in bundle.sabotage_findings}
+    # The PR text uses the record and acknowledgements the gate checked.
     title = pr_title(bundle)
     body = pr_body(bundle, record, acknowledged=len(acked))
     try:
@@ -425,7 +518,7 @@ def publish(repo: str | Path, run_id: str, private_dir: str | Path, *, git: str 
     except ValueError as exc:
         raise PublishError([f"the PR text is not sanitized: {exc}"]) from None
     # Push the reviewed commit itself, so a branch moved after the checks cannot slip in.
-    push_argv = (git, "-C", str(root), "push", remote, f"{head}:refs/heads/{branch}")
+    push_argv = (git, "-C", str(root), "push", REMOTE, f"{head}:refs/heads/{branch}")
     pr_argv = (gh, "pr", "create", "--base", base, "--head", branch, "--title", title,
                "--body-file", "-")
     result = PublishResult(run_id=run_id, branch=branch, head_sha=head, title=title,
