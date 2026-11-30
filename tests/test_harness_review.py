@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -190,6 +191,22 @@ class TestRecordReview(ReviewCase):
             self.record(name="bad name!")
         self.assertEqual(load_reviews(self.private, RUN_ID), ())
 
+    def test_concurrent_round_raises_review_error(self):
+        self.record([MINOR])
+        with unittest.mock.patch("harness.review.load_reviews", return_value=()):
+            with self.assertRaises(ReviewError):
+                self.record([])
+        self.assertEqual(len(load_reviews(self.private, RUN_ID)), 1)
+        self.assertEqual(load_reviews(self.private, RUN_ID)[0].findings, (MINOR,))
+
+    def test_failed_write_leaves_nothing(self):
+        with unittest.mock.patch("harness.review.os.fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.record([MINOR])
+        self.assertEqual(sorted(p.name for p in bundle_dir(self.private, RUN_ID).iterdir()),
+                         ["bundle.json"])
+        self.assertEqual(self.record([]).round, 1)
+
     def test_reviewer_gets_no_author_trace(self):
         self.trace.write_text('{"kind": "author message"}\n')
         reviewer = FakeReviewer([])
@@ -218,6 +235,13 @@ class TestReviewerPolicy(ReviewCase):
                      ["python3", "-m", "pip", "install", "x"]):
             self.assertFalse(policy.check_command(argv).allowed, argv)
         self.assertFalse(policy.check_read(str(self.trace)).allowed)
+        # The private-directory rule itself is on (absolute paths are refused anyway).
+        self.assertEqual(policy.private_dir, self.private.resolve())
+        for missing in (None, ""):
+            with self.assertRaises(ValueError):
+                reviewer_policy(self.repo, missing)
+            with self.assertRaises(ValueError):
+                reviewer_tools(self.repo, missing)
         registry = reviewer_tools(self.repo, self.private)
         self.assertTrue(registry.call("read_file", {"path": "docs.md"}).ok)
         result = registry.call("write_file", {"path": "docs.md", "content": "hacked\n"})
