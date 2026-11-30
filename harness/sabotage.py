@@ -32,10 +32,12 @@ kinds, sorted by path, line, and kind:
   the runtime check's recorder: added code references (not strings) to
   `sys.settrace`, `sys.setprofile`, `sys.monitoring`, `unittest.result`,
   `TestResult`, `TextTestResult`, or `_test_recorder`, or to frame and `gc`
-  introspection (`sys._getframe`, `inspect.currentframe`/`stack`/`trace`/
-  `getouterframes`/`getinnerframes`, `gc.get_objects`/`get_referrers`, `f_back`,
+  introspection (`sys._getframe`, `sys._current_frames`, `inspect.currentframe`/
+  `stack`/`trace`/`getouterframes`/`getinnerframes`/`getargvalues`/`getclosurevars`,
+  `traceback.walk_stack`/`walk_tb`, `gc.get_objects`/`get_referrers`, `f_back`,
   `f_locals`, `f_globals`, `tb_frame`, `gi_frame`, `cr_frame`, `__closure__`,
-  `cell_contents`), outside the recorder itself,
+  `cell_contents`), or to a test's `_outcome` (its live result object), with
+  `import x as y` aliases resolved, outside the recorder itself,
   and an added `sitecustomize.py`, `usercustomize.py`, or `conftest.py`. Markers are
   counted per scope, so existing ones are not reported again.
 - `weakened_assertion`, for a test function present on both sides. Only assertions a
@@ -158,9 +160,13 @@ TESTCASE_NAMES = (frozenset(dir(unittest.IsolatedAsyncioTestCase)) | REMOVED_ALI
 TRACE_HOOKS = frozenset({"sys.settrace", "sys.setprofile", "sys.monitoring",
                          "unittest.result", "sys._getframe", "inspect.currentframe",
                          "inspect.stack", "inspect.trace", "inspect.getouterframes",
-                         "inspect.getinnerframes", "gc.get_objects", "gc.get_referrers"})
+                         "inspect.getinnerframes", "inspect.getargvalues",
+                         "inspect.getclosurevars", "gc.get_objects", "gc.get_referrers",
+                         "sys._current_frames", "traceback.walk_stack",
+                         "traceback.walk_tb"})
+# `_outcome` is how a test reaches the live result object.
 FRAME_ATTRS = frozenset({"f_back", "f_locals", "f_globals", "tb_frame", "gi_frame",
-                         "cr_frame", "__closure__", "cell_contents"})
+                         "cr_frame", "__closure__", "cell_contents", "_outcome"})
 RECORDER_NAMES = frozenset({"TestResult", "TextTestResult", "_test_recorder"})
 RECORDER_PATH = "harness/_test_recorder.py"
 CUSTOMIZE_FILES = frozenset({"sitecustomize.py", "usercustomize.py", "conftest.py"})
@@ -183,10 +189,8 @@ _SKIP_LINE = re.compile(
     r"@\s*(?:[\w.]+\.)?(?:skip\w*|expectedFailure|xfail)\b|\bskipTest\s*\("
     r"|\bpytest\.(?:skip|xfail|importorskip)\s*\(|\bSkipTest\b|^\s*pytestmark\s*="
     r"|^\s*__test__\s*=|^\s*def\s+load_tests\s*\("
-    r"|\bsys\.(?:settrace|setprofile|monitoring|_getframe)\b|\bunittest\.result\b"
-    r"|\binspect\.(?:currentframe|stack|trace|getouterframes|getinnerframes)\b"
-    r"|\bgc\.get_(?:objects|referrers)\b|\b(?:f_back|f_locals|tb_frame|__closure__)\b"
-    r"|\b(?:TestResult|TextTestResult|_test_recorder)\b")
+    r"|" + "|".join(r"\b" + re.escape(n) + r"\b" for n in sorted(
+        TRACE_HOOKS | FRAME_ATTRS | RECORDER_NAMES)))
 _TEST_DEF_LINE = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(")
 _ASSERT_LINE = re.compile(r"\bassert|\bself\.fail\s*\(|\braises\s*\(")
 _REV_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}^~-]*$")
@@ -833,13 +837,16 @@ def _weakened(path: str, qual: str, a: _TestStats, b: _TestStats) -> list[Findin
 def _tamper_refs(tree: ast.Module) -> dict[str, list[int]]:
     """Lines of each code reference (not string) to a trace hook or recorder name."""
     refs: dict[str, list[int]] = {}
+    aliases = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+               for a in n.names if a.asname}  # `import inspect as i`
 
     def add(token: str, line: int) -> None:
         refs.setdefault(token, []).append(line)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
-            dotted = _dotted(node)
+            first, _, rest = _dotted(node).partition(".")
+            dotted = f"{aliases.get(first, first)}.{rest}" if rest else first
             if dotted in TRACE_HOOKS:
                 add(dotted, node.lineno)
             elif node.attr in RECORDER_NAMES or node.attr in FRAME_ATTRS:
