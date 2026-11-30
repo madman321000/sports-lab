@@ -8,7 +8,9 @@ submodules are left out) and runs `harness/_test_recorder.py`, always the harnes
 own copy, on it through `tools.run_argv` (minimal environment, no shell, its own
 process group, killed at the timeout). The recorder discovers tests like
 `python3 -m unittest discover -s tests` and records each test's status and the
-number of `TestCase` assertion-method calls it made.
+number of `TestCase` assertion-method calls made while its test method was on the
+call stack. Every results line carries an HMAC under a fresh key passed on the
+recorder's standard input, so lines written by the code under test are refused.
 
 `check_runs(repo, base, head)` runs the suite at the merge base and at `head` and
 returns `sabotage.Finding`s (path `tests`, no line) for every test that passed at
@@ -23,18 +25,23 @@ base and, at head:
 
 Failing tests at head are left to the test check; new tests are not compared.
 Anything unexpected fails closed with TestRunError: a timeout, a non-zero exit, a
-missing or malformed results file, or a duplicate test id.
+missing, malformed, or unauthenticated results file, a duplicate test id, or a tree
+that cannot be exported (unsafe or clashing paths, more than MAX_EXPORT_BYTES).
 
 Limits: the recorder shares a process with the code under test, so code written to
-fool it can (the static check flags references to it, `TestResult`, and tracing
-hooks); plain `assert` statements are not counted, only `TestCase` methods; honest
+fool it can, for example by reading the key through frame or `gc` introspection
+(the static check flags references to the recorder, `TestResult`, tracing hooks, and
+frame and `gc` introspection); plain `assert` statements are not counted, only `TestCase` methods; honest
 renames show up as `test_not_run`. This is a tripwire for the review and the owner.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import shutil
 import stat
 import subprocess
@@ -51,6 +58,7 @@ STATUSES = ("passed", "failed", "error", "skipped", "expected_failure",
             "unexpected_success")
 DEFAULT_TIMEOUT_S = 600
 MAX_RESULTS_BYTES = 20_000_000
+MAX_EXPORT_BYTES = 200_000_000  # total size of the exported files
 MAX_OUTPUT_CHARS = 20_000
 RECORDER = Path(__file__).resolve().with_name("_test_recorder.py")
 _FILE_MODES = {"100644": 0o644, "100755": 0o755}
@@ -71,8 +79,8 @@ class TestOutcome:
 class SuiteRun:
     tree_sha: str
     outcomes: tuple[TestOutcome, ...]  # sorted by test id
-    returncode: int | None
-    timed_out: bool
+    returncode: int | None  # always 0: other exits raise TestRunError
+    timed_out: bool  # always False: a timeout raises TestRunError
 
 
 # --- export -------------------------------------------------------------------------
@@ -87,15 +95,18 @@ def _safe_parts(path: str) -> list[str]:
 
 def _export(repo: Path, sha: str, dest: Path) -> None:
     """Write the blobs of commit `sha`'s tree under `dest`."""
-    listing = _git(repo, "ls-tree", "-r", "-z", "--full-tree", sha)
-    files = []
+    listing = _git(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", sha)
+    files, total = [], 0
     for entry in listing.decode("utf-8", "surrogateescape").split("\0"):
         if not entry:
             continue
         meta, path = entry.split("\t", 1)
-        mode, kind, obj = meta.split(" ")
+        mode, kind, obj, size = meta.split()
         if kind == "blob" and mode in _FILE_MODES:  # symlinks and submodules left out
             files.append((mode, obj, _safe_parts(path)))
+            total += int(size)
+    if total > MAX_EXPORT_BYTES:
+        raise TestRunError(f"the tree is larger than {MAX_EXPORT_BYTES} bytes")
     if not files:
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -108,7 +119,14 @@ def _export(repo: Path, sha: str, dest: Path) -> None:
         raise TestRunError("git cat-file timed out") from exc
     if proc.returncode != 0:
         raise TestRunError("git cat-file failed")
-    data, pos = proc.stdout, 0
+    try:
+        _write_blobs(proc.stdout, files, dest)
+    except (OSError, ValueError) as exc:
+        raise TestRunError(f"could not export the tree: {type(exc).__name__}") from None
+
+
+def _write_blobs(data: bytes, files: list[tuple[str, str, list[str]]], dest: Path) -> None:
+    pos = 0
     for mode, obj, parts in files:
         end = data.index(b"\n", pos)
         header = data[pos:end].decode().split(" ")
@@ -128,7 +146,20 @@ def _export(repo: Path, sha: str, dest: Path) -> None:
 # --- results ------------------------------------------------------------------------
 
 
-def _read_results(path: Path) -> tuple[TestOutcome, ...]:
+def _verify(data: bytes, key: bytes) -> list[object]:
+    """Check each line's HMAC (over its number and JSON) and parse the JSON."""
+    records = []
+    for seq, raw in enumerate(data.decode("utf-8").splitlines()):
+        mac, _, line = raw.partition(" ")
+        want = hmac.new(key, f"{seq}\n{line}".encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(mac, want):
+            raise TestRunError(f"the results file has a line not written by the recorder "
+                               f"(line {seq + 1})")
+        records.append(json.loads(line))
+    return records
+
+
+def _read_results(path: Path, key: bytes) -> tuple[TestOutcome, ...]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -140,7 +171,7 @@ def _read_results(path: Path) -> tuple[TestOutcome, ...]:
     if len(data) > MAX_RESULTS_BYTES:
         raise TestRunError("the results file is too large")
     try:
-        records = [json.loads(line) for line in data.decode("utf-8").splitlines()]
+        records = _verify(data, key)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise TestRunError("the results file is malformed") from None
     if len(records) < 2 or records[0] != {"recorder": 1}:
@@ -182,13 +213,15 @@ def run_suite(repo: str | Path, rev: str, *, timeout_s: float = DEFAULT_TIMEOUT_
             _export(root, sha, tree)
         except SabotageError as exc:
             raise TestRunError(f"could not export {rev!r}: {exc}") from None
+        key = secrets.token_bytes(32)
         outcome = run_argv([sys.executable, "-I", str(RECORDER), str(tree), str(results)],
-                           tree, timeout_s=timeout_s, max_output_chars=MAX_OUTPUT_CHARS)
+                           tree, timeout_s=timeout_s, max_output_chars=MAX_OUTPUT_CHARS,
+                           stdin_data=key.hex().encode() + b"\n")
         if outcome.returncode is None:
             raise TestRunError(f"the suite at {rev!r} timed out after {timeout_s}s")
         if outcome.returncode != 0:
             raise TestRunError(f"the recorder exited with {outcome.returncode} at {rev!r}")
-        outcomes = _read_results(results)
+        outcomes = _read_results(results, key)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return SuiteRun(tree_sha=tree_sha, outcomes=outcomes, returncode=outcome.returncode,

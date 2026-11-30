@@ -1,21 +1,29 @@
 """Run a tree's unittest suite and record each test's outcome, for harness/test_runs.py.
 
 Run as `python3 -I _test_recorder.py TREE RESULTS`, always from the harness's own
-copy, never from the tree under test. It discovers tests the way
+copy, never from the tree under test, with a hex HMAC key as the first line of
+standard input (read, then standard input is closed). It discovers tests the way
 `python3 -m unittest discover -s tests` does (from TREE), counts the calls to
-`unittest.TestCase` assertion methods (`assert*`, `fail`) each test makes, and
-appends JSON lines to RESULTS, which must not exist yet:
+`unittest.TestCase` assertion methods (`assert*`, `fail`) each test makes while its
+own test method is on the call stack (not from `setUp`, `tearDown`, a replaced
+`run`, or another thread), and appends lines to RESULTS, which must not exist yet.
+Each line is `<hmac> <json>`, where the HMAC-SHA256 covers the line number and the
+JSON, so lines cannot be forged, reordered, or dropped without the key:
 
     {"recorder": 1}
     {"test_id": "...", "status": "passed", "assertions": 2}    (one per test)
     {"done": <number of test lines>}
 
-A test that never starts (its `run` replaced, or never collected) has no line. The
-recorder shares a process with the code under test, so code written to fool it can;
-`harness/sabotage.py` flags references to it, to `TestResult`, and to tracing hooks.
-Standard library only.
+A test that never starts, or starts and never gets an outcome (its `run` replaced,
+or never collected), has no line. The recorder shares a process with the code under
+test, so code written to fool it can (for example by reading the key through frame
+or `gc` introspection); `harness/sabotage.py` flags references to it, to
+`TestResult`, to tracing hooks, and to frame and `gc` introspection. Standard
+library only.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -27,18 +35,32 @@ _RANK = {"passed": 0, "skipped": 1, "expected_failure": 1, "unexpected_success":
 
 def main(argv: list[str]) -> int:
     tree, results = argv[1], argv[2]
+    key = bytes.fromhex(sys.stdin.readline().strip())
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)  # the key is not readable from standard input by the tests
+    os.close(devnull)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(results, flags, 0o600)
+    seq = [0]
 
     def emit(record: dict) -> None:
-        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+        line = json.dumps(record, sort_keys=True)
+        mac = hmac.new(key, f"{seq[0]}\n{line}".encode("utf-8"), hashlib.sha256)
+        os.write(fd, f"{mac.hexdigest()} {line}\n".encode("utf-8"))
+        seq[0] += 1
 
     emit({"recorder": 1})
     calls = [0]
+    target = [None]  # the running test method's code object
 
     def counting(original):
         def wrapper(*args, **kwargs):
-            calls[0] += 1
+            frame = sys._getframe(1)
+            while frame is not None and target[0] is not None:
+                if frame.f_code is target[0]:
+                    calls[0] += 1
+                    break
+                frame = frame.f_back
             return original(*args, **kwargs)
         wrapper.__name__ = getattr(original, "__name__", "assertion")
         wrapper.__doc__ = getattr(original, "__doc__", None)
@@ -66,12 +88,15 @@ def main(argv: list[str]) -> int:
             super().startTest(test)
             self.current, self.status = test, None
             calls[0] = 0
+            method = getattr(test, getattr(test, "_testMethodName", ""), None)
+            target[0] = getattr(getattr(method, "__func__", method), "__code__", None)
 
         def stopTest(self, test):
-            emit({"test_id": test.id(), "status": self.status or "error",
-                  "assertions": calls[0]})
-            written[0] += 1
-            self.current = None
+            if self.status is not None:  # no outcome: recorded as not run
+                emit({"test_id": test.id(), "status": self.status,
+                      "assertions": calls[0]})
+                written[0] += 1
+            self.current, target[0] = None, None
             super().stopTest(test)
 
         def addSuccess(self, test):
