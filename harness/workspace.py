@@ -1,7 +1,8 @@
 """The private directory layout, run ids, and one git worktree per agent session.
 
 `ensure_private_layout(root)` creates the private directory and its `data/`,
-`models/`, `traces/`, `notes/`, and `notes/analysis/` subdirectories with mode 0700,
+`models/`, `traces/`, `notes/`, `notes/analysis/`, `evals/`, `graders/`, and
+`reviews/` subdirectories with mode 0700,
 and returns the resolved root. The root must be outside any git working tree, and
 neither it nor a layout entry may be a symlink or a non-directory; everything is
 checked before anything is created. Existing directories keep their content and are
@@ -37,7 +38,8 @@ from pathlib import Path
 
 from harness.trace import ensure_outside_git_repo
 
-PRIVATE_LAYOUT = ("data", "models", "traces", "notes", "notes/analysis")
+PRIVATE_LAYOUT = ("data", "models", "traces", "notes", "notes/analysis", "evals", "graders",
+                  "reviews")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 BRANCH_PREFIX = "agent/"
 GIT_TIMEOUT_S = 60
