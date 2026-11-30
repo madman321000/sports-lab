@@ -207,6 +207,24 @@ class TestRecordReview(ReviewCase):
                          ["bundle.json"])
         self.assertEqual(self.record([]).round, 1)
 
+    def test_link_errors_and_cleanup(self):
+        with unittest.mock.patch("harness.review.os.link",
+                                 side_effect=OSError(45, "Operation not supported")):
+            with self.assertRaisesRegex(ReviewError, "hard link"):
+                self.record([MINOR])
+        self.assertEqual(sorted(p.name for p in bundle_dir(self.private, RUN_ID).iterdir()),
+                         ["bundle.json"])
+        # Once linked, the record stands even if removing the temporary file fails.
+        real_unlink = os.unlink
+
+        def unlink_then_fail(path):
+            real_unlink(path)
+            raise PermissionError("cleanup failed")
+
+        with unittest.mock.patch("harness.review.os.unlink", side_effect=unlink_then_fail):
+            record = self.record([MINOR])
+        self.assertEqual(load_reviews(self.private, RUN_ID), (record,))
+
     def test_reviewer_gets_no_author_trace(self):
         self.trace.write_text('{"kind": "author message"}\n')
         reviewer = FakeReviewer([])
@@ -237,7 +255,7 @@ class TestReviewerPolicy(ReviewCase):
         self.assertFalse(policy.check_read(str(self.trace)).allowed)
         # The private-directory rule itself is on (absolute paths are refused anyway).
         self.assertEqual(policy.private_dir, self.private.resolve())
-        for missing in (None, ""):
+        for missing in (None, "", " ", ".", Path(""), self.repo / "private"):
             with self.assertRaises(ValueError):
                 reviewer_policy(self.repo, missing)
             with self.assertRaises(ValueError):
