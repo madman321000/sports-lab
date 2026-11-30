@@ -121,6 +121,34 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
      no force, no `--no-verify`) and runs `gh pr create` with the sanitized body.
      `--dry-run` prints the body and the push it would do. It never posts
      `/approve`, labels, or merges, and it is never exposed as an agent tool.
+   - Implementation notes (within this design): every refusal reason is collected
+     and reported together. The stored bundle must be for the current head, its
+     merge base with the head must equal that of `origin/<base>` (so the review
+     covered exactly the PR's commits), and the push sends that exact commit
+     (`<head>:refs/heads/agent/<run-id>`) to `origin`. `core.hooksPath` must be
+     `.githooks` with a `pre-push` hook (and `pre-commit` for `commit_session`).
+     Agent changes to protected paths never publish: the bundle's `protected` check
+     comes from the head, so publish also checks the branch's paths with the
+     harness's own list (ignoring case) and refuses any `protected_path` finding,
+     acknowledged or not. Because the hooks and guard run from the worktree,
+     `commit_session` refuses protected paths, gitleaks config files (`.gitleaks*`,
+     which would turn off the guard's secret scan), and new files under `scripts/`
+     (which could shadow modules the guard imports) before committing, plus untracked
+     or ignored files under `scripts/` or `.githooks/` or named `.gitleaks*`, which
+     `git status` does not show; hooks get their own bytecode cache, and
+     `git commit` a minimal environment. `publish` refuses the same in the branch and
+     the tree, and a repo with any remote besides `origin`. Adding the gitleaks config
+     names to the protected list is the owner's call (a protected change).
+     Sabotage acknowledgements
+     follow open question 4: `<private>/reviews/<run-id>/acknowledged.json`, written
+     by the owner (`acknowledge`), naming findings by `finding_id` (a hash of the
+     finding) and bound to the bundle's head. The bundle's count summaries block when
+     the hidden-grader summary counts any `failed`, `regressed`, or `missing`, or the
+     eval summary counts any `regressed` or `missing`; only the keys `passed`,
+     `failed`, `improved`, `same`, `regressed`, `new`, and `missing` are allowed.
+     Module 7 fills them with those names, and must supply the hidden-grader summary
+     whenever hidden graders exist for a task: publish treats a missing summary as
+     "not run" and does not refuse on it.
 
 7. **cli** (`harness/__main__.py`): `python3 -m harness eval --suite FILE`,
    `python3 -m harness bundle --run-id ID`, `python3 -m harness review --run-id ID
