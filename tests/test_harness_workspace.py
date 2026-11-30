@@ -57,7 +57,8 @@ class TestPrivateLayout(TmpCase):
         root = self.tmp / "private"
         got = ensure_private_layout(root)
         self.assertEqual(got, root.resolve())
-        self.assertEqual(PRIVATE_LAYOUT, ("data", "models", "traces", "notes", "notes/analysis"))
+        self.assertEqual(PRIVATE_LAYOUT, ("data", "models", "traces", "notes", "notes/analysis",
+                                          "evals", "graders", "reviews"))
         for sub in ("", *PRIVATE_LAYOUT):
             path = root / sub
             self.assertTrue(path.is_dir(), path)
