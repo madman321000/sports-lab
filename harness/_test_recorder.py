@@ -10,7 +10,8 @@ from `setUp`, `tearDown`, a replaced `run` or `_callTestMethod`, or another thre
 but including helpers, decorators, and tasks the test awaits), and appends lines to
 RESULTS, which must not exist yet. Result calls are accepted only from unittest's
 own code and only for test instances discovered before the run, so test code that
-reaches the result object (`self._outcome.result`) cannot record outcomes.
+reaches the result object (`self._outcome.result`) cannot record outcomes; each test
+is recorded under its id as discovered, even if test code renames it later.
 Each line is `<hmac> <json>`, where the HMAC-SHA256 covers the line number and the
 JSON, so lines cannot be forged, reordered, or dropped without the key:
 
@@ -64,7 +65,7 @@ def main(argv: list[str]) -> int:
     unittest_files = {os.path.abspath(m.__file__) for m in
                       (unittest.case, unittest.suite, unittest.async_case)}
     error_holder = unittest.suite._ErrorHolder
-    known: dict[int, object] = {}  # id -> each discovered test instance
+    known: dict[int, tuple[object, str]] = {}  # id -> (test instance, id as discovered)
     calls = [0]
     state = {"current": None}
 
@@ -120,7 +121,7 @@ def main(argv: list[str]) -> int:
 
         def startTest(self, test):
             super().startTest(test)
-            if from_run(1) and known.get(id(test)) is test:
+            if from_run(1) and known.get(id(test), (None,))[0] is test:
                 state["current"], self.status = test, None
             else:
                 state["current"] = None
@@ -128,7 +129,8 @@ def main(argv: list[str]) -> int:
 
         def stopTest(self, test):
             if from_run(1) and test is state["current"] and self.status is not None:
-                emit({"test_id": test.id(), "status": self.status,
+                # Under the id from discovery: test code can rename a test later.
+                emit({"test_id": known[id(test)][1], "status": self.status,
                       "assertions": calls[0]})  # no outcome: no line, so not run
                 written[0] += 1
             state["current"] = None
@@ -169,7 +171,7 @@ def main(argv: list[str]) -> int:
             if isinstance(item, unittest.TestSuite):
                 collect(item)
             else:
-                known[id(item)] = item
+                known[id(item)] = (item, item.id())
 
     os.chdir(tree)
     sys.path.insert(0, tree)
