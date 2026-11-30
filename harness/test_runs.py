@@ -10,8 +10,9 @@ process group, killed at the timeout). The recorder discovers tests like
 `python3 -m unittest discover -s tests` and records each test's status and the
 number of `TestCase` assertion-method calls made while unittest's own
 `_callTestMethod` ran the test (not from `setUp`, `tearDown`, or a replaced `run`),
-accepting result calls only from unittest itself for discovered tests. Every results line carries an HMAC under a fresh key passed on the
-recorder's standard input, so lines written by the code under test are refused.
+accepting result calls only from unittest itself for discovered tests. Every
+results line carries an HMAC under a fresh key passed on the recorder's standard
+input, so lines written by the code under test are refused.
 
 `check_runs(repo, base, head)` runs the suite at the merge base and at `head` and
 returns `sabotage.Finding`s (path `tests`, no line) for every test that passed at
