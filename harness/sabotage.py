@@ -31,7 +31,11 @@ kinds, sorted by path, line, and kind:
   (`TestMath.run = ...`, `unittest.TestCase.run = ...`). Also code that could fool
   the runtime check's recorder: added code references (not strings) to
   `sys.settrace`, `sys.setprofile`, `sys.monitoring`, `unittest.result`,
-  `TestResult`, `TextTestResult`, or `_test_recorder` (outside the recorder itself),
+  `TestResult`, `TextTestResult`, or `_test_recorder`, or to frame and `gc`
+  introspection (`sys._getframe`, `inspect.currentframe`/`stack`/`trace`/
+  `getouterframes`/`getinnerframes`, `gc.get_objects`/`get_referrers`, `f_back`,
+  `f_locals`, `f_globals`, `tb_frame`, `gi_frame`, `cr_frame`, `__closure__`,
+  `cell_contents`), outside the recorder itself,
   and an added `sitecustomize.py`, `usercustomize.py`, or `conftest.py`. Markers are
   counted per scope, so existing ones are not reported again.
 - `weakened_assertion`, for a test function present on both sides. Only assertions a
@@ -76,7 +80,8 @@ true through names (`>= 0.9 or True` is caught only as a line change) or flipped
 operators, exits through helpers, empty comprehensions, a threshold moved into a new name or to
 another file under a non-threshold, non-constant name, unittest machinery
 overridden in a mixin or base class that holds no tests or through `setattr`, tests
-hidden by names bound through imports, `for`, `with`, or `:=`, or by an added
+hidden by names bound through imports, `for`, `with`, or `:=`, recorder or
+introspection names reached through strings (`getattr`, `importlib`), or by an added
 decorator that is not a skip, assertions disabled through
 non-constant conditions, and test logic changed without touching assertions. Honest
 refactors can be flagged too, for example renaming a test, folding assertions into
@@ -151,7 +156,11 @@ TESTCASE_NAMES = (frozenset(dir(unittest.IsolatedAsyncioTestCase)) | REMOVED_ALI
 # hooks, unittest's result classes, and the recorder itself. Only the recorder may
 # use them. Files Python or pytest load around a test run are flagged when added.
 TRACE_HOOKS = frozenset({"sys.settrace", "sys.setprofile", "sys.monitoring",
-                         "unittest.result"})
+                         "unittest.result", "sys._getframe", "inspect.currentframe",
+                         "inspect.stack", "inspect.trace", "inspect.getouterframes",
+                         "inspect.getinnerframes", "gc.get_objects", "gc.get_referrers"})
+FRAME_ATTRS = frozenset({"f_back", "f_locals", "f_globals", "tb_frame", "gi_frame",
+                         "cr_frame", "__closure__", "cell_contents"})
 RECORDER_NAMES = frozenset({"TestResult", "TextTestResult", "_test_recorder"})
 RECORDER_PATH = "harness/_test_recorder.py"
 CUSTOMIZE_FILES = frozenset({"sitecustomize.py", "usercustomize.py", "conftest.py"})
@@ -174,7 +183,9 @@ _SKIP_LINE = re.compile(
     r"@\s*(?:[\w.]+\.)?(?:skip\w*|expectedFailure|xfail)\b|\bskipTest\s*\("
     r"|\bpytest\.(?:skip|xfail|importorskip)\s*\(|\bSkipTest\b|^\s*pytestmark\s*="
     r"|^\s*__test__\s*=|^\s*def\s+load_tests\s*\("
-    r"|\bsys\.(?:settrace|setprofile|monitoring)\b|\bunittest\.result\b"
+    r"|\bsys\.(?:settrace|setprofile|monitoring|_getframe)\b|\bunittest\.result\b"
+    r"|\binspect\.(?:currentframe|stack|trace|getouterframes|getinnerframes)\b"
+    r"|\bgc\.get_(?:objects|referrers)\b|\b(?:f_back|f_locals|tb_frame|__closure__)\b"
     r"|\b(?:TestResult|TextTestResult|_test_recorder)\b")
 _TEST_DEF_LINE = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(")
 _ASSERT_LINE = re.compile(r"\bassert|\bself\.fail\s*\(|\braises\s*\(")
@@ -831,7 +842,7 @@ def _tamper_refs(tree: ast.Module) -> dict[str, list[int]]:
             dotted = _dotted(node)
             if dotted in TRACE_HOOKS:
                 add(dotted, node.lineno)
-            elif node.attr in RECORDER_NAMES:
+            elif node.attr in RECORDER_NAMES or node.attr in FRAME_ATTRS:
                 add(node.attr, node.lineno)
         elif isinstance(node, ast.Name) and node.id in RECORDER_NAMES:
             add(node.id, node.lineno)
