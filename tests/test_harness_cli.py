@@ -514,6 +514,16 @@ class TestPipelineCommands(PipelineCase):
         bad.write_text("{}")
         code, out, err = self.cli("review", *self.repo_args(), "--record", str(bad))
         self.assertEqual(code, 2, out + err)
+        # The verdict file must be a regular file, not a symlink or a FIFO.
+        link = self.tmp / "link.json"
+        link.symlink_to(self.write_verdict([]))
+        fifo = self.tmp / "fifo.json"
+        os.mkfifo(fifo)
+        for path in (link, fifo, self.tmp):
+            with self.subTest(path=path.name):
+                code, out, err = self.cli("review", *self.repo_args(), "--record", str(path))
+                self.assertEqual(code, 2, out + err)
+        self.assertEqual(len(load_reviews(self.private, RUN_ID)), 2)
 
     def test_acknowledge_command(self):
         finding = Finding("skip_marker", "tests/test_x.py", 4, MARKER)

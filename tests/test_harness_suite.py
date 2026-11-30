@@ -102,6 +102,9 @@ class TestLoadSuite(SuiteCase):
                 self.assert_refused({"tasks": [dict(TASK, files={bad: "x"})]}, "files")
         self.assert_refused({"tasks": [dict(TASK, files={"a.txt": 3})]}, "files")
         self.assert_refused({"tasks": [dict(TASK, files={"a": "x", "a/b": "y"})]}, "files")
+        # Compared ignoring case: macOS and Windows file systems would collide.
+        self.assert_refused({"tasks": [dict(TASK, files={"x": "1", "X": "2"})]}, "files")
+        self.assert_refused({"tasks": [dict(TASK, files={"A": "1", "a/b": "2"})]}, "files")
 
     def test_setup_does_not_follow_symlinks(self):
         (loaded,) = load_suite(self.write({"tasks": [dict(TASK, files={"link/a.txt": "x"})]}))
