@@ -23,6 +23,7 @@ from harness.tools import (  # noqa: E402
     ToolRegistry,
     ToolResult,
     builtin_tools,
+    run_argv,
 )
 
 
@@ -332,6 +333,18 @@ class TestBuiltins(unittest.TestCase):
         self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "hello")
         self.assertFalse((self.ws / "ran.txt").exists())
         self.assertEqual([k for k, _ in self.policy.calls], ["read", "read", "write", "command"])
+
+
+class TestRunArgv(unittest.TestCase):
+    def test_stdin_data_is_passed_and_default_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = "import sys; sys.stdout.write(sys.stdin.read())"
+            fed = run_argv([sys.executable, "-c", code], Path(tmp), timeout_s=30,
+                           max_output_chars=1000, stdin_data=b"key\n")
+            empty = run_argv([sys.executable, "-c", code], Path(tmp), timeout_s=30,
+                             max_output_chars=1000)
+        self.assertEqual((fed.returncode, fed.stdout), (0, "key\n"))
+        self.assertEqual((empty.returncode, empty.stdout), (0, ""))
 
 
 if __name__ == "__main__":

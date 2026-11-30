@@ -183,6 +183,68 @@ class TestNoAssertions(RunsCase):
                          [("test_no_assertions", ADD)])
 
 
+class TestRecorderEvasions(RunsCase):
+    """Review round 1: ways to satisfy the recorder without running the test body."""
+
+    def test_assertions_outside_the_test_method_do_not_count(self):
+        self.assertEqual(self.runs("    def test_add(self):",
+                                   "    def setUp(self):\n"
+                                   "        self._callTestMethod = lambda method: None\n"
+                                   "        self.assertTrue(True)\n\n"
+                                   "    def test_add(self):"),
+                         [("test_no_assertions", ADD), ("test_no_assertions", MUL)])
+
+    def test_run_replaced_with_faked_outcomes(self):
+        fake = ("lambda self, result=None: (result.startTest(self), self.assertTrue(True), "
+                "result.addSuccess(self), result.stopTest(self))")
+        self.assertEqual(self.runs("    def test_add(self):",
+                                   "    @classmethod\n    def setUpClass(cls):\n"
+                                   f"        cls.run = {fake}\n\n    def test_add(self):"),
+                         [("test_no_assertions", ADD), ("test_no_assertions", MUL)])
+
+    def test_run_replaced_with_no_outcome(self):
+        fake = "lambda self, result=None: (result.startTest(self), result.stopTest(self))"
+        self.assertEqual(self.runs("    def test_add(self):",
+                                   "    @classmethod\n    def setUpClass(cls):\n"
+                                   f"        cls.run = {fake}\n\n    def test_add(self):"),
+                         [("test_not_run", ADD), ("test_not_run", MUL)])
+
+    def test_forged_results_fail_closed(self):
+        base = self.base()
+        forger = ("import json\nimport os\nimport sys\n\n"
+                  "with open(sys.argv[-1], 'a') as fh:\n"
+                  "    for name in ('test_add', 'test_mul'):\n"
+                  "        fh.write(json.dumps({'test_id': 'test_math.TestMath.' + name,\n"
+                  "                             'status': 'passed', 'assertions': 1}) + '\\n')\n"
+                  "    fh.write(json.dumps({'done': 2}) + '\\n')\n"
+                  "os._exit(0)\n")
+        self.write("tests/test_aaa.py", forger)
+        self.edit("        self.assertEqual(1 + 1, 2)\n", "        pass\n")
+        head = self.commit("head")
+        with self.assertRaises(TestRunError):
+            check_runs(self.repo, base, head, timeout_s=TIMEOUT_S)
+
+    def test_assertions_in_helpers_and_decorated_tests_count(self):
+        suite = ("import functools\nimport unittest\n\n\n"
+                 "def wrapped(fn):\n    @functools.wraps(fn)\n"
+                 "    def inner(*args):\n        return fn(*args)\n    return inner\n\n\n"
+                 "class TestMath(unittest.TestCase):\n"
+                 "    def check(self, value):\n        self.assertEqual(value, 2)\n\n"
+                 "    def test_helper(self):\n        self.check(1 + 1)\n\n"
+                 "    @wrapped\n    def test_decorated(self):\n        self.assertTrue(True)\n")
+        self.base(suite)
+        run = run_suite(self.repo, "HEAD", timeout_s=TIMEOUT_S)
+        self.assertEqual(run.outcomes,
+                         (TestOutcome("test_math.TestMath.test_decorated", "passed", 1),
+                          TestOutcome("test_math.TestMath.test_helper", "passed", 1)))
+
+    def test_export_problems_raise_test_run_error(self):
+        self.base()
+        with unittest.mock.patch("harness.test_runs.MAX_EXPORT_BYTES", 10):
+            with self.assertRaises(TestRunError):
+                run_suite(self.repo, "HEAD", timeout_s=TIMEOUT_S)
+
+
 class TestRunSuite(RunsCase):
     def test_outcomes_recorded(self):
         base = self.base()

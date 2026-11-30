@@ -721,6 +721,15 @@ class TestRecorderTampering(SabotageCase):
             "from unittest import TestResult": "from unittest import TestResult\n"
                                                "import unittest\n",
             "recorder imported": "import harness._test_recorder\nimport unittest\n",
+            "sys._getframe": "import sys\nimport unittest\nF = sys._getframe()\n",
+            "inspect.currentframe": ("import inspect\nimport unittest\n"
+                                     "F = inspect.currentframe()\n"),
+            "inspect.stack": "import inspect\nimport unittest\nS = inspect.stack()\n",
+            "gc.get_objects": "import gc\nimport unittest\nO = gc.get_objects()\n",
+            "gc.get_referrers": "import gc\nimport unittest\nR = gc.get_referrers(1)\n",
+            "f_back": "import unittest\n\n\ndef up(frame):\n    return frame.f_back\n",
+            "tb_frame": "import unittest\n\n\ndef up(tb):\n    return tb.tb_frame\n",
+            "__closure__": "import unittest\n\n\ndef cells(fn):\n    return fn.__closure__\n",
         }
         for label, new in cases.items():
             with self.subTest(label):
