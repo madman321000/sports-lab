@@ -55,6 +55,16 @@ and the owner, not proof.
   `sys.monitoring`, or for an added `sitecustomize.py`, `usercustomize.py`, or
   `conftest.py`.
 
+Implementation notes (from review, within this design):
+
+- The tree is exported with `git ls-tree` and `git cat-file` instead of `git archive`,
+  so the tree's `.gitattributes` export rules cannot drop or rewrite files.
+- Assertion calls count only while the test method is on the call stack, a test with
+  no outcome has no line, and every results line carries an HMAC under a fresh key
+  passed on the recorder's standard input (`tools.run_argv` gains `stdin_data`).
+- The static additions also flag frame and `gc` introspection, which could read that
+  key.
+
 Module 4 change: `build_bundle` also calls `check_runs`, and its findings join
 `sabotage_findings`, so they block publish until acknowledged, exactly as static
 findings do.
