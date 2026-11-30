@@ -49,7 +49,7 @@ from harness.bundle import _SHA_RE, ReviewBundle, bundle_dir, load_bundle
 from harness.policy import ApprovalMode, Policy
 from harness.sabotage import SabotageError, _git
 from harness.tools import ToolRegistry, builtin_tools
-from harness.trace import IDENT_RE
+from harness.trace import IDENT_RE, ensure_outside_git_repo
 from harness.workspace import BRANCH_PREFIX, _check_run_id
 
 SEVERITIES = ("blocker", "major", "minor")
@@ -205,12 +205,15 @@ def parse_findings(text: str) -> tuple[str, list[ReviewFinding]]:
 def reviewer_policy(worktree: str | Path, private_dir: str | Path) -> Policy:
     """Read inside the worktree, write nothing, run only `python3 -m unittest`.
 
-    `private_dir` is required: Policy treats None as "no private directory to deny".
+    `private_dir` is required (Policy treats None as "no private directory to deny"),
+    and must be outside any git working tree.
     """
-    if not isinstance(private_dir, (str, Path)) or not str(private_dir):
+    # Path("") is ".", the current directory: not a private directory.
+    if not isinstance(private_dir, (str, Path)) or str(private_dir).strip() in ("", "."):
         raise ValueError("reviewer_policy needs the private directory to deny")
+    private = ensure_outside_git_repo(private_dir)
     return Policy(worktree, read_allow=["*"], write_allow=[], command_allow=REVIEWER_COMMANDS,
-                  mode=ApprovalMode.DENY, private_dir=private_dir)
+                  mode=ApprovalMode.DENY, private_dir=private)
 
 
 def reviewer_tools(worktree: str | Path, private_dir: str | Path) -> ToolRegistry:
@@ -292,8 +295,16 @@ def record_review(bundle: ReviewBundle, reviewer: Reviewer, *, worktree: str | P
         except FileExistsError:
             raise ReviewError(f"round {number} was recorded by another review at the same "
                               f"time; record again") from None
-    finally:
+        except OSError as exc:
+            raise ReviewError(f"cannot record the review: the private directory must "
+                              f"support hard links ({exc})") from None
+    except BaseException:
         os.unlink(tmp)
+        raise
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass  # the record is linked and complete; a leftover dot file is ignored on load
     return record
 
 
