@@ -334,6 +334,26 @@ class TestRecorderEvasionsRound2(RunsCase):
                           ("test_math.TestSkip.test_a", "skipped")])
 
 
+class TestRecorderEvasionsRound3(RunsCase):
+    """Review round 3: a test renamed after discovery reports under another id."""
+
+    def test_method_name_swapped_in_setup_keeps_the_discovered_id(self):
+        base = self.base(BASE_SUITE.replace(
+            "    def test_add(self):\n        self.assertEqual(1 + 1, 2)\n",
+            "    def check(self):\n        self.assertEqual(1 + 1, 2)\n\n"
+            "    def test_add(self):\n        self.check()\n"))
+        self.edit("    def check(self):\n        self.assertEqual(1 + 1, 2)\n",
+                  "    def setUp(self):\n"
+                  "        swap = {'test_add': 'test_new', 'test_new': 'test_add'}\n"
+                  "        self._testMethodName = swap.get(self._testMethodName,\n"
+                  "                                        self._testMethodName)\n\n"
+                  "    def check(self):\n        pass\n\n"
+                  "    def test_new(self):\n        self.assertTrue(True)\n")
+        head = self.commit("head")
+        self.assertEqual(self.pairs(check_runs(self.repo, base, head, timeout_s=TIMEOUT_S)),
+                         [("test_no_assertions", ADD)])
+
+
 class TestRunSuite(RunsCase):
     def test_outcomes_recorded(self):
         base = self.base()
