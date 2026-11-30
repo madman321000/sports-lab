@@ -9,17 +9,25 @@ on `agent/<run-id>` with `git add -A` and `git commit` (hooks run; never
 `--no-verify`). The message is a template (`Agent session <run-id>`) or one short
 line that passes `check_sanitized`, never agent text. `core.hooksPath` must be
 `.githooks`, so the pre-commit guard runs. Because the hooks and the guard run from
-the worktree, it first refuses changes to protected paths (compared ignoring case)
-and new files under `scripts/` (which could shadow modules the guard imports), and
-`git commit` gets a minimal environment, without tokens or keys.
+the worktree, it first refuses changes to protected paths (compared ignoring case) or
+to gitleaks config files (`.gitleaks*`, at any depth), new files under `scripts/`
+(which could shadow modules the guard imports), and untracked or ignored files under
+`scripts/` or `.githooks/` (outside `__pycache__/`) or named like gitleaks config,
+which `git status` does not show. Hooks run with their own bytecode cache
+(`PYTHONPYCACHEPREFIX`), so `__pycache__` in the tree is never loaded, and
+`git commit` gets a minimal environment without tokens or keys (commit-signing agent
+variables pass through).
 
 `publish(repo, run_id, private_dir, *, git, gh, base, dry_run)` collects every
 reason to refuse before anything leaves the machine, and refuses when any holds:
-`agent/<run-id>` is not checked out; the tree has uncommitted or untracked changes;
+`agent/<run-id>` is not checked out; the tree has uncommitted or untracked changes,
+or untracked or ignored files the hooks could load (as above); the repo has a remote
+other than `origin`, so `gh` could open the PR elsewhere;
 `core.hooksPath` is not `.githooks` or its `pre-push` hook is missing; no bundle is
 stored, or it is for another head; the bundle's merge base with the head differs
 from that of `origin/<base>` (so the review covered exactly the commits the PR
-proposes); the branch changes protected paths or adds files under `scripts/`; a
+proposes); the branch changes protected paths or gitleaks config or adds files
+under `scripts/`; a
 local check in the bundle failed; the sabotage check reports any `protected_path`
 (never acknowledgeable); another sabotage finding is not acknowledged by the owner
 for this head; a count summary has a key outside `SUMMARY_KEYS`; the hidden-grader
@@ -27,8 +35,8 @@ summary counts any `failed`, `regressed`, or `missing`, or the eval summary coun
 any `regressed` or `missing` (failing eval trials alone are allowed: the baseline
 comparison decides); or `review.review_status` is not `complete` for the current
 head. Otherwise it pushes exactly the reviewed head to `refs/heads/agent/<run-id>`
-on `origin` (no force, so the pre-push hook runs) and runs `gh pr create` (which
-resolves the repository from `origin`) with a title and body built by `pr_title` and
+on `origin` (no force, so the pre-push hook runs, with its own bytecode cache) and
+runs `gh pr create` (`origin` being the only remote) with a title and body built by `pr_title` and
 `pr_body` from counts only, read by `gh` from standard input, using the review
 record and acknowledgements the gate checked. With `dry_run` it refuses the same
 way but only returns what it would push and the PR text. It never posts `/approve`,
@@ -52,8 +60,9 @@ import re
 import secrets
 import stat
 import subprocess
+import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 from harness.bundle import ReviewBundle, bundle_dir, load_bundle
@@ -73,7 +82,9 @@ MAX_MESSAGE_CHARS = 100
 REMOTE = "origin"
 SUMMARY_KEYS = ("passed", "failed", "improved", "same", "regressed", "new", "missing")
 EVAL_BLOCKING = ("regressed", "missing")
-_COMMIT_ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TERM", "SHELL")
+_COMMIT_ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TERM", "SHELL",
+                    "SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY")  # signing agents pass through
+_HOOK_DIRS = ("scripts/", HOOKS_PATH + "/")
 HIDDEN_BLOCKING = ("failed", "regressed", "missing")
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -334,12 +345,38 @@ def _hook_problem(git: str, root: Path, hook: str) -> str | None:
     return None
 
 
+def _is_gitleaks_config(path: str) -> bool:
+    """gitleaks reads `.gitleaks.toml` and `.gitleaksignore` from the tree it scans."""
+    return PurePosixPath(path).name.casefold().startswith(".gitleaks")
+
+
 def _risky_paths(changed: Iterable[str], added: Iterable[str]) -> list[str]:
-    """Protected paths, and new files under `scripts/` (they could shadow modules the
-    guard hooks import), compared ignoring case."""
-    hits = {p for p in changed if _is_protected(p)}
+    """Protected paths, gitleaks config files, and new files under `scripts/` (they
+    could shadow modules the guard hooks import), compared ignoring case."""
+    hits = {p for p in changed if _is_protected(p) or _is_gitleaks_config(p)}
     hits |= {p for p in added if p.casefold().startswith("scripts/")}
     return sorted(hits)
+
+
+def _hidden_risky_paths(git: str, root: Path) -> list[str]:
+    """Untracked or ignored files the hooks could pick up: anything under `scripts/` or
+    `.githooks/` outside `__pycache__/` (hook runs get their own bytecode cache), and any
+    gitleaks config file. `git status` does not show ignored files, so list them all."""
+    out = _run([git, "-C", str(root), "ls-files", "-z", "--others"], root, GIT_TIMEOUT_S)
+    if out.returncode != 0:
+        raise PublishError([f"git ls-files failed: {_tail(out)}"])
+    hits = []
+    for path in filter(None, out.stdout.decode("utf-8", "surrogateescape").split("\0")):
+        folded = path.casefold()
+        in_hook_dir = folded.startswith(_HOOK_DIRS) and "__pycache__" not in folded.split("/")
+        if in_hook_dir or _is_gitleaks_config(path):
+            hits.append(path)
+    return sorted(hits)
+
+
+def _hook_env(base: dict[str, str], cache: str) -> dict[str, str]:
+    """`base` with a fresh bytecode cache, so hooks never load `__pycache__` from the tree."""
+    return {**base, "PYTHONPYCACHEPREFIX": cache}
 
 
 def _status_paths(git: str, root: Path) -> tuple[list[str], list[str]]:
@@ -392,14 +429,17 @@ def commit_session(worktree: str | Path, run_id: str, message: str | None = None
         raise PublishError([problem])
     if not status:
         raise PublishError(["nothing to commit"])
-    risky = _risky_paths(*_status_paths(git, root))
+    risky = sorted(set(_risky_paths(*_status_paths(git, root)))
+                   | set(_hidden_risky_paths(git, root)))
     if risky:
         # The hooks run from this tree, so changed hooks or guard code would run here.
-        raise PublishError([f"the session changes protected paths or adds files under "
-                            f"scripts/; not committing: {risky}"])
+        raise PublishError([f"the session changes protected paths or gitleaks config, or "
+                            f"adds files under scripts/ or .githooks/; not committing: "
+                            f"{risky}"])
     _git(git, root, "add", "-A")
-    proc = _run([git, "-C", str(root), "commit", "-q", "-m", message], root, HOOK_TIMEOUT_S,
-                env=_commit_env())
+    with tempfile.TemporaryDirectory(prefix="publish-pycache-") as cache:
+        proc = _run([git, "-C", str(root), "commit", "-q", "-m", message], root,
+                    HOOK_TIMEOUT_S, env=_hook_env(_commit_env(), cache))
     if proc.returncode != 0:
         raise PublishError([f"git commit failed (the pre-commit hook may have refused it): "
                             f"{_tail(proc)}"])
@@ -436,8 +476,8 @@ def _gate(git: str, root: Path, bundle: ReviewBundle, head: str, base: str,
         pairs = list(zip(parts[0::2], parts[1::2]))
         risky = _risky_paths([p for _, p in pairs], [p for s, p in pairs if s == "A"])
         if risky:
-            reasons.append(f"the branch changes protected paths or adds files under "
-                           f"scripts/: {risky}")
+            reasons.append(f"the branch changes protected paths or gitleaks config, or "
+                           f"adds files under scripts/: {risky}")
     reasons += [f"local check {name} failed" for name, check in bundle.checks.items()
                 if not check.ok]
     if any(f.kind == "protected_path" for f in bundle.sabotage_findings):
@@ -491,6 +531,13 @@ def publish(repo: str | Path, run_id: str, private_dir: str | Path, *, git: str 
         reasons.append(f"{branch} must be checked out in {root} (found {ref or 'detached'})")
     if status:
         reasons.append(f"the tree in {root} has uncommitted or untracked changes")
+    hidden = _hidden_risky_paths(git, root)
+    if hidden:
+        reasons.append(f"untracked or ignored files the hooks could load: {hidden}")
+    remotes = _git(git, root, "remote").split()
+    if remotes != [REMOTE]:
+        reasons.append(f"the repo must have exactly one remote, {REMOTE}, so gh opens the PR "
+                       f"there (found {remotes})")
     problem = _hook_problem(git, root, "pre-push")
     if problem:
         reasons.append(problem)
@@ -526,7 +573,8 @@ def publish(repo: str | Path, run_id: str, private_dir: str | Path, *, git: str 
                            pr_url=None, dry_run=dry_run)
     if dry_run:
         return result
-    proc = _run(list(push_argv), root, HOOK_TIMEOUT_S)
+    with tempfile.TemporaryDirectory(prefix="publish-pycache-") as cache:
+        proc = _run(list(push_argv), root, HOOK_TIMEOUT_S, env=_hook_env(_env(), cache))
     if proc.returncode != 0:
         raise PublishError([f"git push failed (the pre-push hook may have refused it): "
                             f"{_tail(proc)}"])
