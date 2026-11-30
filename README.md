@@ -29,7 +29,7 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 
 | Path | Purpose |
 |---|---|
-| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees), `__main__.py` (`smoke` and `run` commands), `evals.py` (eval tasks, deterministic graders, trials, reports), `eval_compare.py` (baseline comparison, the stored baseline, hidden graders), `sabotage.py` (reward-hacking checks on a diff), `test_runs.py` and `_test_recorder.py` (the runtime sabotage check: the suite run at base and head), `bundle.py` (the local review bundle), `review.py` (review records bound to a head, and their status), `publish.py` (the sanitized publish step: session commits, owner acknowledgements, counts-only PR text, push and PR) |
+| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees), `__main__.py` (`smoke` and `run` commands, and the owner's publish pipeline commands: `commit`, `eval`, `bundle`, `review`, `acknowledge`, `publish`), `suite.py` (the eval suite file), `evals.py` (eval tasks, deterministic graders, trials, reports), `eval_compare.py` (baseline comparison, the stored baseline, hidden graders), `sabotage.py` (reward-hacking checks on a diff), `test_runs.py` and `_test_recorder.py` (the runtime sabotage check: the suite run at base and head), `bundle.py` (the local review bundle), `review.py` (review records bound to a head, and their status), `publish.py` (the sanitized publish step: session commits, owner acknowledgements, counts-only PR text, push and PR) |
 | `backend/` | FastAPI: auth, projections, Sleeper |
 | `frontend/` | Next.js app |
 | `research/` | Fixed eval code (protected) and `experiments/` (agent-editable) |
@@ -115,7 +115,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | Milestone | Status |
 |---|---|
 | M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`) |
-| M0b. Evals and verification gates | In progress: spec approved (`docs/specs/m0b-evals-and-gates.md`); addition approved (`docs/specs/m0b-sabotage-runtime.md`); modules built: `evals`, `eval-compare`, `sabotage`, `test-runs`, `bundle`, `review`, `publish` |
+| M0b. Evals and verification gates | In progress: spec approved (`docs/specs/m0b-evals-and-gates.md`); additions approved (`docs/specs/m0b-sabotage-runtime.md`, `docs/specs/m0b-cli.md`); modules built: `evals`, `eval-compare`, `sabotage`, `test-runs`, `bundle`, `review`, `publish`, `cli` |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
 | M3. Auth and frontend | Not started |
