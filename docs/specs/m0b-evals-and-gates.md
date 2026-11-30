@@ -100,7 +100,8 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
      beside the bundle, so rebuilding the bundle for a new head keeps earlier records.
      `record_review` and `review_status` therefore also take the private directory
      (`private_dir=`), and `record_review` takes the reviewer's `worktree=`, which must
-     be clean and at the stored bundle's head.
+     be clean and at the stored bundle's head. Each record also carries its `run_id`,
+     checked against its directory when loaded.
 
 6. **publish** (`harness/publish.py`): the sanitized publish step, run by the owner.
    - `commit_session(worktree, run_id, message)`: the harness commits the agent's
