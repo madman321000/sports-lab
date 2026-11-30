@@ -59,11 +59,13 @@ Implementation notes (from review, within this design):
 
 - The tree is exported with `git ls-tree` and `git cat-file` instead of `git archive`,
   so the tree's `.gitattributes` export rules cannot drop or rewrite files.
-- Assertion calls count only while the test method is on the call stack, a test with
-  no outcome has no line, and every results line carries an HMAC under a fresh key
-  passed on the recorder's standard input (`tools.run_argv` gains `stdin_data`).
+- Assertion calls count only while unittest's own `_callTestMethod`, called by its
+  own `TestCase.run`, runs the current test; result calls are accepted only from
+  unittest's code for tests discovered before the run; a test with no outcome has no
+  line; and every results line carries an HMAC under a fresh key passed on the
+  recorder's standard input (`tools.run_argv` gains `stdin_data`).
 - The static additions also flag frame and `gc` introspection, which could read that
-  key.
+  key, and a test's `_outcome`, which reaches the live result object.
 
 Module 4 change: `build_bundle` also calls `check_runs`, and its findings join
 `sabotage_findings`, so they block publish until acknowledged, exactly as static
