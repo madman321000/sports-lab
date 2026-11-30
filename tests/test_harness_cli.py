@@ -483,6 +483,42 @@ class TestPipelineCommands(PipelineCase):
         self.assertIn("hidden graders: passed 0, failed 1, missing 1", out)
         self.assertNotIn("never-said", out + err)
 
+    def write_hidden(self, task_id: str, pattern: str) -> None:
+        graders = self.private / "graders"
+        graders.mkdir(parents=True, exist_ok=True)
+        (graders / f"{task_id}.json").write_text(json.dumps(
+            {"graders": [{"type": "final_text", "pattern": pattern}]}))
+
+    def test_bundle_with_passing_hidden_graders_exits_zero(self):
+        self.write_hidden("t1", "hello")
+        code, out, err = self.commit_and_bundle("--suite",
+                                                str(self.write_suite([suite_task()])))
+        self.assertEqual(code, 0, out + err)
+        bundle = load_bundle(self.private, RUN_ID)
+        self.assertEqual(bundle.hidden_summary, {"passed": 1, "failed": 0, "missing": 0})
+
+    def test_bundle_blocks_on_hidden_failure_alone(self):
+        self.write_hidden("t1", "never-said")
+        code, out, err = self.commit_and_bundle("--suite",
+                                                str(self.write_suite([suite_task()])))
+        self.assertEqual(code, 1, out + err)
+        bundle = load_bundle(self.private, RUN_ID)
+        self.assertEqual(bundle.hidden_summary, {"passed": 0, "failed": 1, "missing": 0})
+        self.assertEqual(bundle.sabotage_findings, ())
+        self.assertTrue(all(c.ok for c in bundle.checks.values()))
+
+    def test_bundle_blocks_on_eval_regression_alone(self):
+        code, out, err = self.cli("eval", "--suite", str(self.write_suite([suite_task()])),
+                                  "--save-baseline")
+        self.assertEqual(code, 0, out + err)
+        bad = self.write_suite([suite_task(text="nope")], "bad.json")
+        code, out, err = self.commit_and_bundle("--suite", str(bad))
+        self.assertEqual(code, 1, out + err)
+        bundle = load_bundle(self.private, RUN_ID)
+        self.assertEqual(bundle.eval_summary["regressed"], 1)
+        self.assertIsNone(bundle.hidden_summary)
+        self.assertTrue(all(c.ok for c in bundle.checks.values()))
+
     def test_bundle_refuses_hidden_graders_without_suite(self):
         graders = self.private / "graders"
         graders.mkdir(parents=True)
