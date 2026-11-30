@@ -131,9 +131,14 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
      comes from the head, so publish also checks the branch's paths with the
      harness's own list (ignoring case) and refuses any `protected_path` finding,
      acknowledged or not. Because the hooks and guard run from the worktree,
-     `commit_session` refuses protected paths and new files under `scripts/` (which
-     could shadow modules the guard imports) before committing, and gives
-     `git commit` a minimal environment; `publish` refuses new `scripts/` files too.
+     `commit_session` refuses protected paths, gitleaks config files (`.gitleaks*`,
+     which would turn off the guard's secret scan), and new files under `scripts/`
+     (which could shadow modules the guard imports) before committing, plus untracked
+     or ignored files under `scripts/` or `.githooks/` or named `.gitleaks*`, which
+     `git status` does not show; hooks get their own bytecode cache, and
+     `git commit` a minimal environment. `publish` refuses the same in the branch and
+     the tree, and a repo with any remote besides `origin`. Adding the gitleaks config
+     names to the protected list is the owner's call (a protected change).
      Sabotage acknowledgements
      follow open question 4: `<private>/reviews/<run-id>/acknowledged.json`, written
      by the owner (`acknowledge`), naming findings by `finding_id` (a hash of the
