@@ -94,6 +94,13 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
      otherwise `missing`, `stale`, or `unresolved`).
    - For real runs in M0b the reviewer is the Claude Code `pr-reviewer` subagent run
      by the owner (see open question 1); `harness review` records its verdict.
+   - Storage (owner decision, 2026-11-29): records are not written into
+     `bundle.json`, which keeps its version-1 schema. Each record is its own file,
+     `<private>/reviews/<run-id>/review-<round>.json` (mode 0600, never overwritten),
+     beside the bundle, so rebuilding the bundle for a new head keeps earlier records.
+     `record_review` and `review_status` therefore also take the private directory
+     (`private_dir=`), and `record_review` takes the reviewer's `worktree=`, which must
+     be clean and at the stored bundle's head.
 
 6. **publish** (`harness/publish.py`): the sanitized publish step, run by the owner.
    - `commit_session(worktree, run_id, message)`: the harness commits the agent's
