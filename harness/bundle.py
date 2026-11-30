@@ -15,9 +15,9 @@ timeout, Python with `-B` so no bytecode is written):
 
 Each becomes a `CheckResult` with its exit code (None on a timeout), pass and fail
 counts, and full output. For `tests` the counts come from unittest's last summary
-on standard error (`parse_unittest_counts`); output that is cut at the size cap, or
-has no summary, counts as one failure. For the other checks a check passes or fails
-as a whole. It then runs the sabotage checks on the merge base and the head:
+on standard error (`parse_unittest_counts`); output that is cut at the size cap,
+has no summary, or has text after the summary counts as one failure. For the other
+checks a check passes or fails as a whole. It then runs the sabotage checks on the merge base and the head:
 `sabotage.check_diff` (static) and `test_runs.check_runs` (runtime); their findings
 go into `sabotage_findings`, sorted. A runtime check that cannot be trusted
 (`TestRunError`) fails the whole build with `BundleError`, as does a head or tree
@@ -32,7 +32,8 @@ counts, optional eval and hidden-grader count summaries (name to non-negative
 count), and the session's trace path when `<private>/traces/<run-id>.jsonl` exists.
 Building writes nothing. `write_bundle` stores it as
 `<private>/reviews/<run-id>/bundle.json` (directories 0700, file 0600, atomic
-replace, symlinks refused, never inside a git working tree) and `load_bundle` reads
+replace, symlinks and bundles over the size cap refused, never inside a git working
+tree) and `load_bundle` reads
 it back strictly (regular file, size-capped, exact keys and types). Full outputs and
 the diff stay in the bundle; only counts may leave it (module 6, the publish step).
 """
@@ -244,15 +245,17 @@ def parse_unittest_counts(text: str) -> tuple[int, int] | None:
     """(passed, failed) from the last unittest summary in `text`, or None if none.
 
     Failed counts failures, errors, and unexpected successes; skipped tests and
-    expected failures are neither. A run of no tests, or counts that do not add up,
-    gives None.
+    expected failures are neither. A run of no tests, counts that do not add up, or
+    any text after the summary (such as the output cap's truncation marker) gives None.
     """
     runs = list(_RAN_RE.finditer(text))
     if not runs:
         return None
     last = runs[-1]
     result = _RESULT_RE.search(text, last.end())
-    if result is None:
+    # The summary must end the output: text after it (an output-cap marker, or a
+    # summary printed later by the code under test) means it cannot be trusted.
+    if result is None or text[result.end():].strip():
         return None
     counts = dict.fromkeys(_COUNT_KEYS, 0)
     for part in filter(None, (p.strip() for p in (result.group(2) or "").split(","))):
@@ -408,6 +411,8 @@ def write_bundle(bundle: ReviewBundle, private_dir: str | Path) -> Path:
     """Write `bundle` to `<private>/reviews/<run-id>/bundle.json`, replacing any old one."""
     text = bundle.to_json()
     ReviewBundle.from_json(text)  # never store a bundle that would not load
+    if len(text.encode("utf-8")) > MAX_BUNDLE_BYTES:
+        raise ValueError(f"bundle is larger than {MAX_BUNDLE_BYTES} bytes; not writing it")
     root = ensure_private_layout(private_dir)
     run_dir = bundle_dir(root, bundle.run_id)
     target = run_dir / BUNDLE_NAME
