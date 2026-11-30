@@ -20,7 +20,8 @@ so the end-to-end agent PR can be run by hand: `run`, `commit`, `eval`, `bundle`
 One module, `harness/__main__.py`, plus `harness/suite.py` for the suite file.
 Every command below needs `$SPORTS_LAB_PRIVATE_DIR` (exit 2 if unset), prints only
 paths, ids, and counts (never grade details, check output, or review text), and
-exits 0 on success, 1 when the step ran but its result blocks publishing, and 2 on a
+exits 0 on success, 1 when the step ran but its result blocks publishing (including
+every `commit` or `publish` refusal, reported with all its reasons), and 2 on a
 usage or setup error. `--repo` defaults to the session worktree
 `<repo-name>-worktrees/<run-id>` beside this repo (the `run` default).
 

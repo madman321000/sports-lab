@@ -12,7 +12,7 @@ exact keys, duplicate JSON keys refused, task ids that differ only in case refus
 a regular file of at most `MAX_SUITE_BYTES` (symlinks refused). Graders are built by
 `eval_compare.grader_from_spec`, so no code is ever loaded. File paths must be
 relative, `/`-separated, without empty, `.`, or `..` parts, backslashes, or colons,
-and no file may sit under another file's path.
+and no two paths may be equal, or one sit under the other, ignoring case.
 
 `SuiteTask.to_eval_task(graders=None)` builds an `EvalTask` whose `setup` writes the
 files into the workspace without following symlinks and without overwriting;
@@ -118,8 +118,11 @@ def _files(value: Any, where: str) -> tuple[tuple[str, str], ...]:
         if not isinstance(text, str):
             raise ValueError(f"{where}: files values must be strings: {rel!r}")
         items.append((rel, text))
-    names = {rel for rel, _ in items}
-    for rel, _ in items:
+    # Compared ignoring case: macOS and Windows file systems would make these collide.
+    names = [rel.casefold() for rel, _ in items]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{where}: files paths differ only in case")
+    for rel in set(names):
         parts = rel.split("/")
         if any("/".join(parts[:i]) in names for i in range(1, len(parts))):
             raise ValueError(f"{where}: files path {rel!r} is under another file")

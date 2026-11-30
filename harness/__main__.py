@@ -32,7 +32,8 @@ head), `acknowledge` (the owner acknowledges sabotage findings by id), and `publ
 (push the reviewed head and open the PR, or `--dry-run`). Each needs
 `$SPORTS_LAB_PRIVATE_DIR` and prints only paths, ids, and counts, never grade
 details, check output, or review text. Exit codes: 0 success, 1 the step ran but its
-result blocks publishing (or publish refused), 2 usage or setup error. `--repo`
+result blocks publishing (or `commit` or `publish` refused, with every reason), 2 usage
+or setup error. `--repo`
 defaults to the session worktree `<repo-name>-worktrees/<run-id>` beside this repo.
 
 No real model client exists yet; every command uses test doubles and no network,
@@ -45,6 +46,8 @@ import argparse
 import os
 import re
 import shutil
+import sqlite3
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -60,7 +63,8 @@ from harness.llm import FakeModel, Message, ModelResponse, ToolCall, Usage
 from harness.loop import SessionResult, run_session
 from harness.policy import ApprovalMode, Policy
 from harness.publish import PublishError, acknowledge, commit_session, finding_id, publish
-from harness.review import ReviewError, parse_findings, record_review, review_status
+from harness.review import (MAX_RECORD_BYTES, ReviewError, parse_findings, record_review,
+                            review_status)
 from harness.sabotage import SabotageError
 from harness.suite import load_suite, suite_model_factory
 from harness.test_runs import TestRunError
@@ -370,10 +374,25 @@ class VerdictReviewer:
         return list(self.findings)
 
 
+def _read_verdict(path: str) -> str:
+    """A verdict file: a regular file (no symlink, FIFO, or device), size-capped, UTF-8."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD_BYTES:
+        os.close(fd)
+        raise ValueError(f"the verdict must be a regular file of at most {MAX_RECORD_BYTES} "
+                         f"bytes: {path}")
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_RECORD_BYTES + 1)
+    if len(data) > MAX_RECORD_BYTES:
+        raise ValueError(f"the verdict is larger than {MAX_RECORD_BYTES} bytes: {path}")
+    return data.decode("utf-8")
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     private = _private()
     run_id = _run_id(args)
-    name, findings = parse_findings(Path(args.record).read_text(encoding="utf-8"))
+    name, findings = parse_findings(_read_verdict(args.record))
     bundle = load_bundle(private, run_id)
     record = record_review(bundle, VerdictReviewer(name, findings), worktree=_repo(args),
                            private_dir=private)
@@ -415,11 +434,11 @@ def _pipeline(func: Any) -> Any:
     def run(args: argparse.Namespace) -> int:
         try:
             return func(args)
-        except PublishError as exc:
+        except PublishError as exc:  # commit or publish refused: every reason, exit 1
             print(str(exc), file=sys.stderr)
             return 1
         except (UsageError, BundleError, ReviewError, SabotageError, TestRunError,
-                WorkspaceError, OSError, TypeError, ValueError) as exc:
+                WorkspaceError, OSError, ValueError, sqlite3.Error) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     return run

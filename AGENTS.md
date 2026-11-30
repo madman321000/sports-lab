@@ -39,7 +39,7 @@ Only these exist. Do not assume a command exists until it is listed here.
   - Acknowledge sabotage findings: `python3 -m harness acknowledge --run-id ID FINDING_ID...`
   - Publish the reviewed head: `python3 -m harness publish --run-id ID [--dry-run]`
 
-TODO, not built yet: install, lint, run harness, run evals.
+TODO, not built yet: install, lint.
 
 ## Hard rules
 
