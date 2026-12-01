@@ -25,6 +25,7 @@ from research.nfl.validate import (MAX_CSV_BYTES, MAX_DETAIL_CHARS, MAX_WEEK,  #
 # A small player_week dataset: the real columns, but bounds sized for the fixtures.
 WEEKLY = dataclasses.replace(DATASETS["player_week"], row_bounds=(4, 50))
 SCHEDULES = dataclasses.replace(DATASETS["schedules"], row_bounds=(2, 10))
+ROSTERS = dataclasses.replace(DATASETS["rosters"], row_bounds=(2, 50))
 
 
 def weekly_row(player: str, week: int | str, season: int = 2024, **overrides) -> dict:
@@ -160,6 +161,7 @@ class TestValidate(ValidateCase):
     def test_week_out_of_range_flagged(self):
         expected = {"0": "week_range", str(MAX_WEEK + 1): "week_range", "x": "bad_value",
                     "--1": "bad_value", "\u00b2": "bad_value", "\u0663": "bad_value",
+                    "1_8": "bad_value", "+3": "bad_value",
                     "": "missing_value"}
         for week, kind in expected.items():
             with self.subTest(week=week):
@@ -182,6 +184,37 @@ class TestValidate(ValidateCase):
         # Playoff weeks are small by nature and are not compared with the median.
         playoffs = full + [weekly_row("P0", 19, season_type="POST")]
         self.assertTrue(validate(load_csv(self.write(playoffs), WEEKLY), WEEKLY, 2024).ok)
+        # The last week seen may be in progress (fetched mid-week), so it is not thin.
+        current = full + [weekly_row("P0", 4)]
+        self.assertTrue(validate(load_csv(self.write(current), WEEKLY), WEEKLY, 2024).ok)
+
+    def test_schedule_playoff_game_types_not_compared(self):
+        rows = [game_row(f"G{w}-{i}", 2024, w) for w in (1, 2, 3) for i in range(3)]
+        for week, kind in zip((19, 20, 21, 22), ("WC", "DIV", "CON", "SB")):
+            row = game_row(f"P{week}", 2024, week)
+            row["game_type"] = kind
+            rows.append(row)
+        schedules = dataclasses.replace(SCHEDULES, row_bounds=(2, 20))
+        report = validate(load_csv(self.write(rows, "all.csv"), schedules), schedules, 2024)
+        self.assertTrue(report.ok, report.problems)
+
+    def test_unknown_season_types_flagged(self):
+        for value in ("reg", "", "PRE?"):
+            with self.subTest(value=value):
+                rows = self.good_rows() + [weekly_row("P9", 1, season_type=value)]
+                report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+                self.assertTrue({"bad_value", "missing_value"} & self.kinds(report))
+
+    def test_week_checks_only_for_datasets_with_weeks(self):
+        # In rosters, week is the last week a player was listed, not rows per week.
+        rows = []
+        for i in range(12):
+            row = {c: "x" for c in ROSTERS.required_columns}
+            row.update(season="2024", gsis_id=f"G{i}", team="AAA",
+                       week="18" if i < 10 else ("" if i == 10 else "3"), game_type="REG")
+            rows.append(row)
+        report = validate(load_csv(self.write(rows), ROSTERS), ROSTERS, 2024)
+        self.assertTrue(report.ok, report.problems)
 
     def test_schedule_without_week_flagged(self):
         rows = [game_row(f"G{i}", 2024, 1 + i % 2) for i in range(4)]
@@ -252,6 +285,9 @@ class TestValidate(ValidateCase):
                 validate(table, WEEKLY, bad)
         with self.assertRaises(ValueError):
             validate(table, SCHEDULES, 2024)  # a table loaded for another dataset
+        no_season = Table(dataset="player_week", columns=("player_id",), rows=())
+        with self.assertRaises(ValueError):
+            validate(no_season, WEEKLY, 2024)
 
 
 if __name__ == "__main__":
