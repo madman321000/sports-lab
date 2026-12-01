@@ -6,8 +6,10 @@ seasons ascending, and weeks ascending within each season.
 `History(rows, season, week)` is the read-only view a predictor gets. It keeps only
 the rows strictly before `(season, week)` (season and week compared as numbers,
 playoff weeks included in their season), copies each one into a read-only mapping,
-and sorts them in walk-forward order, so reading a row at or after the cutoff is
-impossible by construction: such rows are not in the copy. `player_rows(player)`
+and sorts them in walk-forward order (ties by player id), so no History method or
+attribute can reach a row at or after the cutoff: such rows are not in the copy.
+History itself does not drop the holdout; `evaluate` does, so predictors get a
+History only through `evaluate`. `player_rows(player)`
 and `values(player, stat, *, season=None)` read one player's rows and numeric
 values. A row whose season or week is not a plain integer, or a value that is not a
 finite number, is a ValueError.
@@ -26,6 +28,14 @@ position and stat, sorted, with a deterministic CSV rendering (`to_csv`).
 `save_error_table(table, private_dir, run_id)` writes it to
 `<private>/evals/baselines/<run-id>.csv` (directories 0700, file 0600, never
 overwritten). Error tables are private: never in git or PR text.
+
+Predictors run in this process and are trusted code: the History API is the
+boundary, not a sandbox, so Python introspection (frames, `gc`, `inspect`) could
+still reach evaluate's own variables. Scoring untrusted predictors needs a separate
+process or a check on the predictor's code first.
+
+The constants that decide what is evaluated (seasons, weeks, the regular-season
+type, the holdout) are defined here, so they are protected with this module.
 """
 
 from __future__ import annotations
@@ -43,10 +53,12 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from harness.workspace import RUN_ID_RE, ensure_private_layout
-from research.nfl.sources import MAX_SEASON, MIN_SEASON
-from research.nfl.validate import MAX_WEEK, REGULAR, Table
+from research.nfl.validate import Table
 
 HOLDOUT_SEASON = 2025  # locked: the last complete season (M1 spec, open question 3)
+MIN_SEASON, MAX_SEASON = 1999, 2100
+MAX_WEEK = 22  # regular season (at most 18 weeks) plus the playoffs
+REGULAR = "REG"  # the season_type of target rows
 REQUIRED_COLUMNS = ("player_id", "position", "season", "week", "season_type")
 CSV_HEADER = ("position", "stat", "count", "skipped", "mae")
 _INT_RE = re.compile(r"^-?[0-9]+$")
@@ -111,7 +123,7 @@ class History:
             key = _row_key(row, f"row {record}")
             if key < (season, week):
                 kept.append((key, MappingProxyType(dict(row))))
-        kept.sort(key=lambda pair: pair[0])
+        kept.sort(key=lambda pair: (pair[0], pair[1].get("player_id", "").strip()))
         self._init(season, week, tuple(r for _, r in kept), tuple(k for k, _ in kept))
 
     @classmethod
@@ -135,7 +147,8 @@ class History:
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("History is read-only")
 
-    __delattr__ = __setattr__
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("History is read-only")
 
     @property
     def season(self) -> int:
@@ -249,7 +262,7 @@ def evaluate(predictor: Predictor, table: Table, seasons: Iterable[int],
         if key[0] == HOLDOUT_SEASON and not allow_holdout:
             continue  # the holdout never reaches a History
         pairs.append((key, MappingProxyType(dict(row))))
-    pairs.sort(key=lambda pair: pair[0])
+    pairs.sort(key=lambda pair: (pair[0], pair[1]["player_id"].strip()))
     keys = tuple(k for k, _ in pairs)
     rows = tuple(r for _, r in pairs)
 
@@ -312,7 +325,7 @@ def save_error_table(table: ErrorTable, private_dir: str | Path, run_id: str) ->
             fh.write(table.to_csv())
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
+        os.chmod(tmp, 0o600)  # mkstemp's mode already; stated, not assumed
         os.link(tmp, path)  # FileExistsError if the run already has a report
     finally:
         os.unlink(tmp)
