@@ -16,14 +16,21 @@ problem, one `Problem(kind, count, detail)` per kind, sorted by kind:
 - `missing_value`: a key column, or the week, is empty;
 - `duplicate_key`: two rows share the dataset's key (for `player_week`:
   `player_id, season, week, season_type`); `count` is the number of extra rows;
-- `bad_value`: a season or week that is not an ASCII integer;
+- `bad_value`: a season or week that is not a plain integer (digits, optional minus),
+  or a `season_type`/`game_type` outside `SEASON_TYPES`;
 - `week_range`: a week outside 1..`MAX_WEEK`;
 - `season_mismatch`: in a per-season file, a row from another season;
 - `row_count`: the season's rows fall outside `dataset.row_bounds`;
 - `empty_week`: a regular-season week with no rows, from week 1 to the last one seen;
-- `thin_week`: a regular-season week with fewer than `THIN_WEEK_FRACTION` of the
-  median regular-season week's rows (a partly ingested week). Regular-season rows are
-  those whose `season_type` or `game_type` is `REG`; playoff weeks are not compared.
+- `thin_week`: a regular-season week before the last one seen with fewer than
+  `THIN_WEEK_FRACTION` of the median regular-season week's rows (a partly ingested
+  week). Regular-season rows are those whose `season_type` or `game_type` is `REG`
+  (all rows when neither column exists); playoff weeks are not compared. The last
+  week seen is exempt because it may be in progress (a mid-week fetch).
+
+The week checks (`bad_value` and `missing_value` for weeks, `week_range`,
+`empty_week`, `thin_week`) run only for datasets that require a `week` column, that
+is, those with rows per week; in `rosters`, week is the last week a player was listed.
 
 Season and week compare as numbers in keys ("01" is week 1). Rows of another season
 are left out of every other check. The last week is not checked against a full
@@ -32,8 +39,8 @@ large gaps.
 
 A dataset that is one file for all seasons (`schedules`) is checked only on the rows
 of `season`. `ok` is true only when there are no problems. Details name a few
-examples (keys escaped with `repr`), counted by record, and are capped; reports stay in the owner's terminal or the private
-directory and never go into git.
+examples (keys escaped with `repr`), counted by record, and are capped; reports stay
+in the owner's terminal or the private directory and never go into git.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
 import stat
 import statistics
 from collections import Counter
@@ -56,6 +64,9 @@ MAX_EXAMPLES = 5
 MAX_DETAIL_CHARS = 300
 THIN_WEEK_FRACTION = 0.5  # a regular-season week below this share of the median week
 REGULAR = "REG"
+# season_type (player_week) and game_type (schedules, injuries, snaps) values.
+SEASON_TYPES = frozenset({"REG", "POST", "WC", "DIV", "CON", "SB"})
+_INT_RE = re.compile(r"^-?[0-9]+$")
 KINDS = ("bad_value", "duplicate_key", "empty_week", "missing_value", "row_count",
          "season_mismatch", "thin_week", "week_range")
 
@@ -137,12 +148,7 @@ def load_csv(path: str | Path, dataset: Dataset, *, max_bytes: int = MAX_CSV_BYT
 def _int(value: str) -> int | None:
     """An ASCII integer, or None (never raises)."""
     value = value.strip()
-    if not value or not value.isascii():
-        return None
-    try:
-        return int(value)
-    except ValueError:
-        return None
+    return int(value) if _INT_RE.match(value) else None
 
 
 class _Problems:
@@ -204,6 +210,9 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
             continue  # other seasons are left out of every other check
         rows.append((record, row))
 
+    # Week checks apply to datasets with a row per week. In rosters, for example, week
+    # is the last week a player was listed, not a count of rows per week.
+    has_weeks = "week" in dataset.required_columns
     type_column = next((c for c in ("season_type", "game_type") if c in table.columns), None)
     keys: Counter[tuple[str, ...]] = Counter()
     regular_weeks: Counter[int] = Counter()
@@ -214,7 +223,11 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
             problems.add("missing_value", f"record {record}: empty {', '.join(empty)}")
         else:
             keys[key] += 1
-        if "week" not in table.columns:
+        if not has_weeks:
+            continue
+        kind = row[type_column].strip() if type_column else REGULAR
+        if kind not in SEASON_TYPES:
+            problems.add("bad_value", f"record {record}: {type_column} {kind!r}")
             continue
         if not row["week"].strip():
             if "week" not in dataset.key_columns:  # already counted as an empty key
@@ -225,7 +238,7 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
             problems.add("bad_value", f"record {record}: week {row['week']!r}")
         elif not 1 <= week <= MAX_WEEK:
             problems.add("week_range", f"record {record}: week {week}")
-        elif type_column is None or row[type_column].strip() == REGULAR:
+        elif kind == REGULAR:
             regular_weeks[week] += 1
     for key, n in sorted(keys.items()):
         if n > 1:
@@ -238,11 +251,12 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
         # Regular-season weeks run from 1 to the last week seen, each with a share of
         # the median week's rows; playoff weeks are small by nature and not compared.
         median = statistics.median(regular_weeks.values())
-        for week in range(1, max(regular_weeks) + 1):
+        last = max(regular_weeks)
+        for week in range(1, last + 1):
             count = regular_weeks.get(week, 0)
             if count == 0:
                 problems.add("empty_week", f"week {week}")
-            elif count < THIN_WEEK_FRACTION * median:
+            elif week < last and count < THIN_WEEK_FRACTION * median:
                 problems.add("thin_week", f"week {week}: {count} rows, median {median:g}")
     return ValidationReport(dataset=dataset.name, season=season, rows=len(rows),
                             problems=problems.report())
