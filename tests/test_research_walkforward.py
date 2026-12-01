@@ -219,6 +219,22 @@ class EvaluateTest(unittest.TestCase):
             evaluate(last_value, table([row("a", 2023, 1, receiving_yards="NA")]), [2023],
                      ["WR"], ["receiving_yards"])
 
+    def test_predictors_see_ties_sorted_by_player(self):
+        def ties(rows):
+            seen = []
+
+            def spy(history, player, stat):
+                seen.append([(r["season"], r["week"], r["player_id"]) for r in history.rows])
+                return None
+
+            evaluate(spy, table(rows), [2023], ["WR"], ["receiving_yards"])
+            return seen
+
+        forward = ties(self.ROWS)
+        self.assertEqual(forward, ties(list(reversed(self.ROWS))))
+        self.assertEqual(forward[-1], sorted(forward[-1], key=lambda k: (int(k[0]), int(k[1]),
+                                                                         k[2])))
+
     def test_error_table_csv_deterministic(self):
         args = (last_value, table(self.ROWS), [2023], ["WR", "RB", "QB"],
                 ["rushing_yards", "receiving_yards"])
