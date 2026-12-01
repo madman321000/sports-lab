@@ -76,9 +76,9 @@ no PR is open (step 3):
    merge): the tag is made on `origin/main` directly.
 2. The tag name is the one the PLAN.md exit criterion names, and it must match
    `v*`. If the tag already exists on `origin`, stop and report it. If it exists
-   only locally, use it only if it is annotated and
-   `git rev-parse <tag>^{commit}` equals `git rev-parse origin/main` (the current
-   tip); otherwise stop and ask the owner.
+   only locally, use it only if it is annotated (`git cat-file -t <tag>` prints
+   `tag`) and `git rev-parse <tag>^{commit}` equals `git rev-parse origin/main`
+   (the current tip); otherwise stop and ask the owner.
 3. Otherwise create it on `origin/main`: `git tag -a <tag> -m "<milestone>: <title>" origin/main`.
    The message is exactly that template, with nothing added: it becomes public.
 4. Ask the owner exactly one question with AskUserQuestion: push `<tag>` pointing at
