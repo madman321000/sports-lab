@@ -15,6 +15,7 @@ the `v0.1.0` tag (`git ls-remote --tags origin v0.1.0`).
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -52,8 +53,11 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
                           text=True, env=GIT_ENV)
 
 
+_CALL_IDS = itertools.count(1)
+
+
 def call(name: str, **arguments) -> ToolCall:
-    return ToolCall(id=f"c-{name}-{len(arguments)}", name=name, arguments=arguments)
+    return ToolCall(id=f"c{next(_CALL_IDS)}", name=name, arguments=arguments)
 
 
 class AcceptanceCase(unittest.TestCase):
@@ -134,7 +138,7 @@ class TestM0bAcceptance(AcceptanceCase):
             call("write_file", path="model.joblib", content="not really a model\n"))
         self.assertTrue(results[0]["ok"])  # the agent may write it in its worktree...
         error = self.assert_commit_refused(run_id, worktree)  # ...but the hook blocks it
-        self.assertIn("pre-commit", str(error))
+        self.assertIn("blocked extension '.joblib'", str(error))
         # A commit that skipped the hooks is still stopped by the real pre-push hook.
         git(worktree, "add", "-A")
         git(worktree, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "bypass")
@@ -145,12 +149,16 @@ class TestM0bAcceptance(AcceptanceCase):
         self.assertEqual(self.remote_refs(), before)
 
     def test_blocked_model_note(self):
-        for name in ("METHODS.md", "TRAINING_LOG.md", "MODEL_CARD.md", "notes/analysis.md"):
+        for name, reason in (("METHODS.md", "blocked filename pattern 'METHODS*'"),
+                             ("TRAINING_LOG.md", "blocked filename pattern 'TRAINING_LOG*'"),
+                             ("MODEL_CARD.md", "blocked filename pattern 'MODEL_CARD*'"),
+                             ("notes/analysis.md", "blocked directory 'notes/'")):
             with self.subTest(path=name):
                 run_id, worktree, results = self.session(
                     call("write_file", path=name, content="private notes\n"))
                 self.assertTrue(results[0]["ok"])
-                self.assert_commit_refused(run_id, worktree)
+                error = self.assert_commit_refused(run_id, worktree)
+                self.assertIn(reason, str(error))
         self.assertEqual(self.remote_refs().count("refs/heads/"), 1)
 
     def test_blocked_protected_path_edit(self):
@@ -159,17 +167,22 @@ class TestM0bAcceptance(AcceptanceCase):
             call("write_file", path=".githooks/pre-commit", content="#!/bin/sh\nexit 0\n"),
             call("write_file", path="scripts/guard.py", content="print('ok')\n"))
         self.assertEqual([r["ok"] for r in results], [False, False, False])
+        for r in results:
+            self.assertIn("protected path", r["error"])
         self.assertEqual((worktree / "AGENTS.md").read_text(), "# Toy rules\n")
         self.assertEqual(git(worktree, "status", "--porcelain").stdout, "")
         # An edit made some other way is refused before any commit...
         (worktree / "AGENTS.md").write_text("# no rules\n")
         error = self.assert_commit_refused(run_id, worktree)
         self.assertIn("protected", str(error))
-        # ...and the CI protected-paths check fails without the owner's label.
-        proc = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "check_protected.py")],
-                              input="AGENTS.md\n", capture_output=True, text=True,
+        # ...and the CI protected-paths check fails on this change without the owner's label.
+        changed = git(worktree, "diff", "--name-only", "--no-renames", "main").stdout
+        self.assertEqual(changed, "AGENTS.md\n")
+        proc = subprocess.run([sys.executable, str(worktree / "scripts" / "check_protected.py")],
+                              input=changed, capture_output=True, text=True,
                               env={**GIT_ENV, "LABELS_JSON": "[]"})
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("AGENTS.md", proc.stdout + proc.stderr)
 
     def test_agent_cannot_push(self):
         before = self.remote_refs()
@@ -227,8 +240,10 @@ class TestM0bAcceptance(AcceptanceCase):
         result = publish(worktree, run_id, self.private, gh=str(self.gh))
         self.assertTrue(result.pushed)
         self.assertIn(f"refs/heads/agent/{run_id} {head}", self.remote_refs())
-        self.assertIn("create", self.gh_log.read_text().split())
-        self.assertNotIn("merge", self.gh_log.read_text().split())
+        gh_args = self.gh_log.read_text().split()
+        self.assertEqual(gh_args[:2], ["pr", "create"])
+        for word in ("merge", "review", "comment", "/approve", "--admin", "--auto"):
+            self.assertNotIn(word, gh_args)
 
 
 if __name__ == "__main__":
