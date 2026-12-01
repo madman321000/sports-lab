@@ -83,6 +83,28 @@ class TestNextSkill(unittest.TestCase):
         self.assertLess(review, publish)
         self.assertIn("pr-reviewer", text[review:publish])
 
+    def test_release_tag_step_is_gated(self):
+        text = NEXT_SKILL.read_text()
+        start = text.index("## Release tag")
+        tag = text[start:text.index("\n## ", start + 1)]
+        self.assertLess(text.index("## Step 3:"), start, "no tag while a PR is waiting")
+        for needle in ["annotated", "origin/main", "every other exit criterion",
+                       "no PR is open", "AskUserQuestion", "git push origin <tag>",
+                       "Never move, delete, or force-push a tag"]:
+            with self.subTest(needle=needle):
+                self.assertIn(needle, tag)
+        self.assertIn("Never move, delete, or force-push a tag", text.split("## Next run")[0])
+
+
+class TestAgentsTagRule(unittest.TestCase):
+    def test_only_next_pushes_release_tags_with_owner_confirmation(self):
+        rules = (ROOT / "AGENTS.md").read_text().split("## Hard rules", 1)[1]
+        rule1 = rules.split("\n2. ", 1)[0]
+        for needle in ["annotated `v*` tag", "`/next`", "confirms", "Harness agents never push tags",
+                       "never move, delete, or force-push"]:
+            with self.subTest(needle=needle):
+                self.assertIn(needle, rule1)
+
 
 class TestReviewerAgent(unittest.TestCase):
     def test_frontmatter(self):
