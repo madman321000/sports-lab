@@ -115,7 +115,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | Milestone | Status |
 |---|---|
 | M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`) |
-| M0b. Evals and verification gates | In progress: spec approved (`docs/specs/m0b-evals-and-gates.md`); additions approved (`docs/specs/m0b-sabotage-runtime.md`, `docs/specs/m0b-cli.md`); modules built: `evals`, `eval-compare`, `sabotage`, `test-runs`, `bundle`, `review`, `publish`, `cli` |
+| M0b. Evals and verification gates | In progress: spec approved (`docs/specs/m0b-evals-and-gates.md`); additions approved (`docs/specs/m0b-sabotage-runtime.md`, `docs/specs/m0b-cli.md`); modules built: `evals`, `eval-compare`, `sabotage`, `test-runs`, `bundle`, `review`, `publish`, `cli`, `acceptance` (`tests/test_m0b_acceptance.py`); remaining: the `v0.1.0` tag |
 | M1. NFL data and evaluation | Not started |
 | M2. First model and projections API | Not started |
 | M3. Auth and frontend | Not started |
