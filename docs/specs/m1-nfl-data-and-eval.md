@@ -49,6 +49,15 @@ package is named `data`).
      week and per season within `row_bounds`; weeks within the season's range; the
      season column matching the file; and missing required values in key columns.
      Every problem is collected, and `ok` is true only when there are none.
+   - Implementation notes (within this design): the registry has bounds per season,
+     so rows per week are checked against the season itself: every regular-season
+     week from 1 to the last one seen must have rows (`empty_week`), and at least
+     half the median regular-season week's rows (`thin_week`), except the last week
+     seen, which may be in progress. Playoff weeks are not compared, and the last week
+     is not checked against a full season because the current season is in progress.
+     Week checks run only for datasets that require a `week` column (in `rosters`,
+     week is the last week a player was listed). Season and week compare as numbers in
+     keys.
 
 3. **eval-core** (`research/eval/walkforward.py`, protected once module 6 lands)
    - `HOLDOUT_SEASON` (see open question 3) and `HoldoutError`.
