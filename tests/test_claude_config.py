@@ -93,7 +93,8 @@ class TestNextSkill(unittest.TestCase):
                        "Never move, delete, or force-push a tag", "`v*`",
                        "git rev-parse <tag>^{commit}", "git rev-parse origin/main",
                        "`--no-verify`", "`--force`", "`--tags`", "`--follow-tags`",
-                       "Harness agents (`agent/<run-id>`) never push", "nothing added"]:
+                       "Harness agents (`agent/<run-id>`) never push", "nothing added",
+                       "git cat-file -t <tag>"]:
             with self.subTest(needle=needle):
                 self.assertIn(needle, tag)
         # The owner confirms before the push, and the step never touches `main` locally.
