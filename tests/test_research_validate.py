@@ -26,7 +26,7 @@ WEEKLY = dataclasses.replace(DATASETS["player_week"], row_bounds=(4, 50))
 SCHEDULES = dataclasses.replace(DATASETS["schedules"], row_bounds=(2, 10))
 
 
-def weekly_row(player: str, week: int, season: int = 2024, **overrides) -> dict:
+def weekly_row(player: str, week: int | str, season: int = 2024, **overrides) -> dict:
     row = {c: "0" for c in WEEKLY.required_columns}
     row.update(player_id=player, player_display_name=f"Player {player}", position="WR",
                team="AAA", season=str(season), week=str(week), season_type="REG",
@@ -151,7 +151,7 @@ class TestValidate(ValidateCase):
                     "": "missing_value"}
         for week, kind in expected.items():
             with self.subTest(week=week):
-                rows = self.good_rows() + [weekly_row("P9", 1, week=week)]
+                rows = self.good_rows() + [weekly_row("P9", week)]
                 report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
                 self.assertIn(kind, self.kinds(report))
                 self.assertFalse(report.ok)
