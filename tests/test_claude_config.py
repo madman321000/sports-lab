@@ -90,9 +90,15 @@ class TestNextSkill(unittest.TestCase):
         self.assertLess(text.index("## Step 3:"), start, "no tag while a PR is waiting")
         for needle in ["annotated", "origin/main", "every other exit criterion",
                        "no PR is open", "AskUserQuestion", "git push origin <tag>",
-                       "Never move, delete, or force-push a tag"]:
+                       "Never move, delete, or force-push a tag", "`v*`",
+                       "git rev-parse <tag>^{commit}", "git rev-parse origin/main",
+                       "`--no-verify`", "`--force`", "`--tags`", "`--follow-tags`",
+                       "Harness agents (`agent/<run-id>`) never push", "nothing added"]:
             with self.subTest(needle=needle):
                 self.assertIn(needle, tag)
+        # The owner confirms before the push, and the step never touches `main` locally.
+        self.assertLess(tag.index("AskUserQuestion"), tag.index("git push origin <tag>"))
+        self.assertNotIn("check out", tag)
         self.assertIn("Never move, delete, or force-push a tag", text.split("## Next run")[0])
 
 
