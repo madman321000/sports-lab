@@ -72,14 +72,18 @@ If a release tag (for example `v0.1.0`) is the only exit criterion not done,
 every other exit criterion is verified done by its check in step 2, and
 no PR is open (step 3):
 
-1. `git fetch origin --prune --tags`, then check out `main` fast-forwarded to
-   `origin/main`.
-2. If the tag already exists on `origin`, stop and report it. If it exists only
-   locally, use it only if it is annotated and points at a commit on `origin/main`;
-   otherwise stop and ask the owner.
+1. `git fetch origin --prune --tags`. Leave the local `main` alone (no switch, no
+   merge): the tag is made on `origin/main` directly.
+2. The tag name is the one the PLAN.md exit criterion names, and it must match
+   `v*`. If the tag already exists on `origin`, stop and report it. If it exists
+   only locally, use it only if it is annotated and
+   `git rev-parse <tag>^{commit}` equals `git rev-parse origin/main` (the current
+   tip); otherwise stop and ask the owner.
 3. Otherwise create it on `origin/main`: `git tag -a <tag> -m "<milestone>: <title>" origin/main`.
+   The message is exactly that template, with nothing added: it becomes public.
 4. Ask the owner exactly one question with AskUserQuestion: push `<tag>` pointing at
-   `<short-sha>`? Never push a tag without a yes in this session.
+   `<short-sha>`, the current `origin/main` tip? Never push a tag without a yes in
+   this session.
 5. On yes: `git push origin <tag>`, so the pre-push hook runs. Never use
    `--no-verify`, `--force`, `--tags`, or `--follow-tags`.
 6. Verify with `git ls-remote --tags origin <tag>`, report the milestone done, and
