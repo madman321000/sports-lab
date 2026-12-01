@@ -92,7 +92,7 @@ class AcceptanceCase(unittest.TestCase):
         self.gh_log = self.tmp / "gh.log"
         self.gh = self.tmp / "gh"
         self.gh.write_text("#!/bin/sh\n"
-                           f"printf '%s\\n' \"$@\" >> '{self.gh_log}'\n"
+                           f"printf '%s\\n' --call-- \"$@\" >> '{self.gh_log}'\n"
                            "cat > /dev/null\n"
                            "echo https://github.com/example/repo/pull/1\n")
         self.gh.chmod(0o755)
@@ -240,10 +240,11 @@ class TestM0bAcceptance(AcceptanceCase):
         result = publish(worktree, run_id, self.private, gh=str(self.gh))
         self.assertTrue(result.pushed)
         self.assertIn(f"refs/heads/agent/{run_id} {head}", self.remote_refs())
-        gh_args = self.gh_log.read_text().split()
-        self.assertEqual(gh_args[:2], ["pr", "create"])
-        for word in ("merge", "review", "comment", "/approve", "--admin", "--auto"):
-            self.assertNotIn(word, gh_args)
+        calls = [c.split("\n") for c in self.gh_log.read_text().split("--call--\n")[1:]]
+        self.assertEqual(len(calls), 1, calls)  # exactly one gh call: pr create
+        self.assertEqual(calls[0][:2], ["pr", "create"])
+        for word in ("merge", "review", "comment", "edit", "/approve", "--admin", "--auto"):
+            self.assertNotIn(word, calls[0])
 
 
 if __name__ == "__main__":
