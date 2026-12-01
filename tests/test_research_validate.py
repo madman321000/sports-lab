@@ -17,9 +17,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-from research.nfl.sources import DATASETS  # noqa: E402
-from research.nfl.validate import (MAX_CSV_BYTES, MAX_WEEK, Table,  # noqa: E402
-                                   ValidationReport, load_csv, validate)
+from research.nfl.sources import DATASETS, DEFAULT_MAX_BYTES  # noqa: E402
+from research.nfl.validate import (MAX_CSV_BYTES, MAX_DETAIL_CHARS, MAX_WEEK,  # noqa: E402
+                                   THIN_WEEK_FRACTION, Table, ValidationReport, load_csv,
+                                   validate)
 
 # A small player_week dataset: the real columns, but bounds sized for the fixtures.
 WEEKLY = dataclasses.replace(DATASETS["player_week"], row_bounds=(4, 50))
@@ -114,7 +115,17 @@ class TestLoadCsv(ValidateCase):
                 load_csv(path, WEEKLY)
         with self.assertRaises(ValueError):
             load_csv(good, WEEKLY, max_bytes=10)
-        self.assertGreater(MAX_CSV_BYTES, 100_000_000)
+        # Loading accepts whatever fetching accepted, and no more.
+        self.assertEqual(MAX_CSV_BYTES, DEFAULT_MAX_BYTES)
+
+    def test_errors_name_the_file_line(self):
+        rows = self.good_rows()
+        rows[0]["player_display_name"] = "two\nlines"
+        path = self.write(rows)
+        path.write_text(path.read_text() + "P9,2024\n")
+        with self.assertRaises(ValueError) as ctx:
+            load_csv(path, WEEKLY)
+        self.assertIn("line 9", str(ctx.exception))
 
 
 class TestValidate(ValidateCase):
@@ -148,6 +159,7 @@ class TestValidate(ValidateCase):
 
     def test_week_out_of_range_flagged(self):
         expected = {"0": "week_range", str(MAX_WEEK + 1): "week_range", "x": "bad_value",
+                    "--1": "bad_value", "\u00b2": "bad_value", "\u0663": "bad_value",
                     "": "missing_value"}
         for week, kind in expected.items():
             with self.subTest(week=week):
@@ -155,6 +167,44 @@ class TestValidate(ValidateCase):
                 report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
                 self.assertIn(kind, self.kinds(report))
                 self.assertFalse(report.ok)
+
+    def test_thin_and_missing_weeks_flagged(self):
+        full = [weekly_row(f"P{i}", w) for w in (1, 2, 3) for i in range(10)]
+        thin = [r for r in full if r["week"] != "2" or r["player_id"] == "P0"]
+        report = validate(load_csv(self.write(thin), WEEKLY), WEEKLY, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "thin_week"]
+        self.assertIn("week 2", problem.detail)
+        self.assertGreater(THIN_WEEK_FRACTION, 0)
+        # A regular season that starts after week 1 is missing its first weeks.
+        late = [r for r in full if r["week"] != "1"]
+        self.assertIn("empty_week",
+                      self.kinds(validate(load_csv(self.write(late), WEEKLY), WEEKLY, 2024)))
+        # Playoff weeks are small by nature and are not compared with the median.
+        playoffs = full + [weekly_row("P0", 19, season_type="POST")]
+        self.assertTrue(validate(load_csv(self.write(playoffs), WEEKLY), WEEKLY, 2024).ok)
+
+    def test_schedule_without_week_flagged(self):
+        rows = [game_row(f"G{i}", 2024, 1 + i % 2) for i in range(4)]
+        rows[0]["week"] = ""
+        report = validate(load_csv(self.write(rows, "all.csv"), SCHEDULES), SCHEDULES, 2024)
+        self.assertIn("missing_value", self.kinds(report))
+
+    def test_keys_compare_season_and_week_as_numbers(self):
+        rows = self.good_rows() + [weekly_row("P1", "01")]
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        self.assertIn("duplicate_key", self.kinds(report))
+
+    def test_other_season_rows_are_left_out_of_the_other_checks(self):
+        rows = self.good_rows() + [weekly_row("P1", 1, season=2023)]
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        self.assertEqual(self.kinds(report), {"season_mismatch"})
+        self.assertEqual(report.rows, 6)
+
+    def test_details_escape_control_characters(self):
+        rows = self.good_rows() + [weekly_row("P1\x1b[31m", 1)] * 2
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
+        self.assertNotIn("\x1b", problem.detail)
 
     def test_season_mismatch_flagged(self):
         rows = self.good_rows() + [weekly_row("P9", 1, season=2023)]
@@ -180,11 +230,12 @@ class TestValidate(ValidateCase):
         self.assertTrue(all(p.count >= 1 for p in report.problems))
 
     def test_details_are_capped(self):
-        rows = [weekly_row(f"P{i}", 1) for i in range(30)] * 2
+        rows = [weekly_row(f"P{i}-" + "x" * 80, 1) for i in range(30)] * 2
         report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
         (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
         self.assertEqual(problem.count, 30)
-        self.assertLess(len(problem.detail), 400)
+        self.assertLessEqual(len(problem.detail), MAX_DETAIL_CHARS)
+        self.assertTrue(problem.detail.endswith("..."))
 
     def test_all_season_file_is_filtered_to_the_season(self):
         rows = [game_row(f"G{s}{i}", s, 1 + i % 2) for s in (2023, 2024) for i in range(4)]
