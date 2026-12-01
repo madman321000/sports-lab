@@ -4,25 +4,35 @@
 file (symlinks, FIFOs, and directories refused) of at most `max_bytes`, UTF-8 with
 an optional byte-order mark, parsed with `csv`. The header must name every column
 in `dataset.required_columns`, once each, and every row must have exactly as many
-fields as the header; anything else raises ValueError, so a renamed or truncated
-upstream file fails closed instead of loading half a table. All values stay strings
+fields as the header; anything else raises ValueError, so a renamed column, a cut-off
+record, or an unterminated quote fails closed. (A file cut exactly at a line break
+still loads; the row-count and per-week checks below, and the manifest sha256, are
+what catch that.) All values stay strings
 (`Table`); typing happens where they are used.
 
 `validate(table, dataset, season)` returns a `ValidationReport` that collects every
 problem, one `Problem(kind, count, detail)` per kind, sorted by kind:
 
-- `missing_value`: a key column is empty;
+- `missing_value`: a key column, or the week, is empty;
 - `duplicate_key`: two rows share the dataset's key (for `player_week`:
   `player_id, season, week, season_type`); `count` is the number of extra rows;
-- `bad_value`: a season or week that is not an integer;
+- `bad_value`: a season or week that is not an ASCII integer;
 - `week_range`: a week outside 1..`MAX_WEEK`;
 - `season_mismatch`: in a per-season file, a row from another season;
 - `row_count`: the season's rows fall outside `dataset.row_bounds`;
-- `empty_week`: a week with no rows between the season's first and last week.
+- `empty_week`: a regular-season week with no rows, from week 1 to the last one seen;
+- `thin_week`: a regular-season week with fewer than `THIN_WEEK_FRACTION` of the
+  median regular-season week's rows (a partly ingested week). Regular-season rows are
+  those whose `season_type` or `game_type` is `REG`; playoff weeks are not compared.
+
+Season and week compare as numbers in keys ("01" is week 1). Rows of another season
+are left out of every other check. The last week is not checked against a full
+season, because the current season is still in progress; the season row bounds catch
+large gaps.
 
 A dataset that is one file for all seasons (`schedules`) is checked only on the rows
 of `season`. `ok` is true only when there are no problems. Details name a few
-example keys and are capped; reports stay in the owner's terminal or the private
+examples (keys escaped with `repr`), counted by record, and are capped; reports stay in the owner's terminal or the private
 directory and never go into git.
 """
 
@@ -32,19 +42,22 @@ import csv
 import io
 import os
 import stat
+import statistics
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping
 
-from research.nfl.sources import MAX_SEASON, MIN_SEASON, Dataset
+from research.nfl.sources import DEFAULT_MAX_BYTES, MAX_SEASON, MIN_SEASON, Dataset
 
-MAX_CSV_BYTES = 500_000_000
+MAX_CSV_BYTES = DEFAULT_MAX_BYTES  # load what fetch accepted, and no more
 MAX_WEEK = 22  # regular season (at most 18 weeks) plus the playoffs
 MAX_EXAMPLES = 5
 MAX_DETAIL_CHARS = 300
+THIN_WEEK_FRACTION = 0.5  # a regular-season week below this share of the median week
+REGULAR = "REG"
 KINDS = ("bad_value", "duplicate_key", "empty_week", "missing_value", "row_count",
-         "season_mismatch", "week_range")
+         "season_mismatch", "thin_week", "week_range")
 
 
 @dataclass(frozen=True)
@@ -111,10 +124,10 @@ def load_csv(path: str | Path, dataset: Dataset, *, max_bytes: int = MAX_CSV_BYT
         raise ValueError(f"{path}: missing required columns for {dataset.name}: {missing}")
     rows = []
     try:
-        for line, values in enumerate(reader, start=2):
+        for values in reader:
             if len(values) != len(columns):
-                raise ValueError(f"{path}: row {line} has {len(values)} fields, the header "
-                                 f"has {len(columns)}")
+                raise ValueError(f"{path}: the record ending on line {reader.line_num} has "
+                                 f"{len(values)} fields, the header has {len(columns)}")
             rows.append(dict(zip(columns, values)))
     except csv.Error as exc:
         raise ValueError(f"{path}: bad CSV: {exc}") from None
@@ -122,10 +135,14 @@ def load_csv(path: str | Path, dataset: Dataset, *, max_bytes: int = MAX_CSV_BYT
 
 
 def _int(value: str) -> int | None:
+    """An ASCII integer, or None (never raises)."""
     value = value.strip()
-    if not value or not value.lstrip("-").isdigit():
+    if not value or not value.isascii():
         return None
-    return int(value)
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
 class _Problems:
@@ -151,8 +168,17 @@ class _Problems:
         return tuple(problems)
 
 
+_NUMERIC_KEYS = ("season", "week")
+
+
 def _key(row: Mapping[str, str], columns: Iterable[str]) -> tuple[str, ...]:
-    return tuple(row[c].strip() for c in columns)
+    """The row's key; season and week compare as numbers, so "01" equals "1"."""
+    parts = []
+    for c in columns:
+        value = row[c].strip()
+        number = _int(value) if c in _NUMERIC_KEYS else None
+        parts.append(str(number) if number is not None else value)
+    return tuple(parts)
 
 
 def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
@@ -163,47 +189,60 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
         raise TypeError(f"season must be an int, not {season!r}")
     if not MIN_SEASON <= season <= MAX_SEASON:
         raise ValueError(f"season must be in {MIN_SEASON}..{MAX_SEASON}: {season}")
+    if "season" not in table.columns:
+        raise ValueError(f"{dataset.name}: the table has no season column")
     problems = _Problems()
-    has_season = "season" in table.columns
     rows = []
-    for index, row in enumerate(table.rows, start=2):
-        row_season = _int(row["season"]) if has_season else season
-        if has_season and row_season is None:
-            problems.add("bad_value", f"row {index}: season {row['season']!r}")
+    for record, row in enumerate(table.rows, start=1):
+        row_season = _int(row["season"])
+        if row_season is None:
+            problems.add("bad_value", f"record {record}: season {row['season']!r}")
             continue
         if row_season != season:
             if dataset.per_season:
-                problems.add("season_mismatch", f"row {index}: season {row_season}")
-            continue
-        rows.append((index, row))
+                problems.add("season_mismatch", f"record {record}: season {row_season}")
+            continue  # other seasons are left out of every other check
+        rows.append((record, row))
 
+    type_column = next((c for c in ("season_type", "game_type") if c in table.columns), None)
     keys: Counter[tuple[str, ...]] = Counter()
-    weeks: Counter[int] = Counter()
-    for index, row in rows:
+    regular_weeks: Counter[int] = Counter()
+    for record, row in rows:
         key = _key(row, dataset.key_columns)
         if any(not part for part in key):
             empty = [c for c, part in zip(dataset.key_columns, key) if not part]
-            problems.add("missing_value", f"row {index}: empty {', '.join(empty)}")
+            problems.add("missing_value", f"record {record}: empty {', '.join(empty)}")
         else:
             keys[key] += 1
-        if "week" in table.columns and row["week"].strip():
-            week = _int(row["week"])
-            if week is None:
-                problems.add("bad_value", f"row {index}: week {row['week']!r}")
-            elif not 1 <= week <= MAX_WEEK:
-                problems.add("week_range", f"row {index}: week {week}")
-            else:
-                weeks[week] += 1
+        if "week" not in table.columns:
+            continue
+        if not row["week"].strip():
+            if "week" not in dataset.key_columns:  # already counted as an empty key
+                problems.add("missing_value", f"record {record}: empty week")
+            continue
+        week = _int(row["week"])
+        if week is None:
+            problems.add("bad_value", f"record {record}: week {row['week']!r}")
+        elif not 1 <= week <= MAX_WEEK:
+            problems.add("week_range", f"record {record}: week {week}")
+        elif type_column is None or row[type_column].strip() == REGULAR:
+            regular_weeks[week] += 1
     for key, n in sorted(keys.items()):
         if n > 1:
-            problems.add("duplicate_key", "/".join(key), count=n - 1)
+            problems.add("duplicate_key", repr("/".join(key)), count=n - 1)
 
     low, high = dataset.row_bounds
     if not low <= len(rows) <= high:
         problems.add("row_count", f"{len(rows)} rows for {season}, expected {low}..{high}")
-    if weeks:
-        for week in range(min(weeks), max(weeks) + 1):
-            if week not in weeks:
+    if regular_weeks:
+        # Regular-season weeks run from 1 to the last week seen, each with a share of
+        # the median week's rows; playoff weeks are small by nature and not compared.
+        median = statistics.median(regular_weeks.values())
+        for week in range(1, max(regular_weeks) + 1):
+            count = regular_weeks.get(week, 0)
+            if count == 0:
                 problems.add("empty_week", f"week {week}")
+            elif count < THIN_WEEK_FRACTION * median:
+                problems.add("thin_week", f"week {week}: {count} rows, median {median:g}")
     return ValidationReport(dataset=dataset.name, season=season, rows=len(rows),
                             problems=problems.report())
