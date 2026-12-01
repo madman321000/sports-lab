@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -176,7 +177,7 @@ class TestFetch(SourcesCase):
     def test_fetch_refuses_paths_in_repo(self):
         repo = self.tmp / "repo"
         repo.mkdir()
-        os.system(f"git init -q '{repo}'")  # noqa: S605 - a fixed local command
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         with self.assertRaises(ValueError):
             fetch(DATASETS["player_week"], 2024, repo / "private", opener=FakeOpener())
         self.assertFalse((repo / "private").exists())
