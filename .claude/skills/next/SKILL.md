@@ -66,6 +66,32 @@ config or docs PR), then for each one report its head SHA, its `tests`, `guards`
 do (label, `/approve <short-sha>`, merge). Then stop. Do not start new work while
 any such PR is open.
 
+## Release tag (only when it is the last criterion left)
+
+If a release tag (for example `v0.1.0`) is the only exit criterion not done,
+every other exit criterion is verified done by its check in step 2, and
+no PR is open (step 3):
+
+1. `git fetch origin --prune --tags`. Leave the local `main` alone (no switch, no
+   merge): the tag is made on `origin/main` directly.
+2. The tag name is the one the PLAN.md exit criterion names, and it must match
+   `v*`. If the tag already exists on `origin`, stop and report it. If it exists
+   only locally, use it only if it is annotated (`git cat-file -t <tag>` prints
+   `tag`) and `git rev-parse <tag>^{commit}` equals `git rev-parse origin/main`
+   (the current tip); otherwise stop and ask the owner.
+3. Otherwise create it on `origin/main`: `git tag -a <tag> -m "<milestone>: <title>" origin/main`.
+   The message is exactly that template, with nothing added: it becomes public.
+4. Ask the owner exactly one question with AskUserQuestion: push `<tag>` pointing at
+   `<short-sha>`, the current `origin/main` tip? Never push a tag without a yes in
+   this session.
+5. On yes: `git push origin <tag>`, so the pre-push hook runs. Never use
+   `--no-verify`, `--force`, `--tags`, or `--follow-tags`.
+6. Verify with `git ls-remote --tags origin <tag>`, report the milestone done, and
+   stop.
+
+Never move, delete, or force-push a tag. Harness agents (`agent/<run-id>`) never push
+tags.
+
 ## Step 4: Spec (only if none is approved for this milestone)
 
 If `docs/specs/<milestone>-<slug>.md` exists with `Status: approved`, skip to step 5.
@@ -137,7 +163,7 @@ fixed or listed.
    head, and that they merge it themselves. Then stop.
 
 Never post `/approve`. Never merge, and never use `gh pr merge`, `--admin`, or `--auto`.
-Never edit GitHub settings or branch protection. Never force-push.
+Never edit GitHub settings or branch protection. Never force-push. Never move, delete, or force-push a tag.
 
 ## Next run
 
