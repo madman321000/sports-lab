@@ -69,8 +69,8 @@ any such PR is open.
 ## Release tag (only when it is the last criterion left)
 
 If a release tag (for example `v0.1.0`) is the only exit criterion not done,
-every other exit criterion is verified done by its check in step 2, and no PR is
-open (step 3):
+every other exit criterion is verified done by its check in step 2, and
+no PR is open (step 3):
 
 1. `git fetch origin --prune --tags`, then check out `main` fast-forwarded to
    `origin/main`.
