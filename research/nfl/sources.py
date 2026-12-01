@@ -11,13 +11,20 @@ ingest; validation fails closed when a required column is missing.
 `fetch(dataset, season, private_dir, *, opener, max_bytes, timeout_s)` downloads one
 file and is the only network access in M1. It is run by the owner (`python3 -m
 research ingest`), never by an agent session, and tests always pass a fake opener.
-It allows only HTTPS on the hosts in `ALLOWED_HOSTS`, for the first request, every
-redirect (`SafeRedirectHandler`), and the final URL; it caps the size and the
-time. The file goes to `<private>/data/raw/nflverse/<name>/<season>.csv` (or
+It fetches only registered datasets, and allows only HTTPS on the hosts in
+`ALLOWED_HOSTS` for the first request (whose path must also start with
+`/nflverse/`), every redirect (`SafeRedirectHandler`, wired into `default_opener`),
+and the final URL. GitHub serves release assets through redirects to its download
+hosts, and `schedules` comes from the nflverse `nfldata` repository on
+`raw.githubusercontent.com`. It caps the size, each socket operation (`timeout_s`),
+and the whole download (`max_wall_s`). The file goes to `<private>/data/raw/nflverse/<name>/<season>.csv` (or
 `all.csv` for a dataset that is one file for all seasons) through a temporary file
 and a rename, so a failed download never leaves a partial file or replaces a good
 one. Each fetch records its URL, sha256, size, and time in
-`<private>/data/raw/nflverse/manifest.json` (read strictly, replaced atomically).
+`<private>/data/raw/nflverse/manifest.json` (read strictly before any download,
+replaced atomically after the raw file). If writing the manifest fails after the
+raw file was replaced, the two disagree; a sha256 mismatch means "fetch again".
+Fetches are run one at a time by the owner; the manifest is not locked.
 Directories are 0700 and files 0600; symlinks are refused; the private directory
 must be outside any git working tree. Raw data never enters the repo.
 """
@@ -30,6 +37,7 @@ import os
 import socket
 import stat
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -49,7 +57,9 @@ ALLOWED_HOSTS = frozenset({
 MIN_SEASON = 1999
 MAX_SEASON = 2100
 DEFAULT_MAX_BYTES = 300_000_000
-DEFAULT_TIMEOUT_S = 120.0
+DEFAULT_TIMEOUT_S = 120.0  # per socket operation
+DEFAULT_MAX_WALL_S = 1800.0  # for the whole download
+FIRST_URL_PATH_PREFIX = "/nflverse/"  # the first request goes to an nflverse repository
 MAX_MANIFEST_BYTES = 10_000_000
 USER_AGENT = "sports-lab-ingest"
 _CHUNK = 1 << 16
@@ -141,10 +151,12 @@ def url_for(ds: Dataset, season: int | None) -> str:
     return ds.url_template.format(season=season) if ds.per_season else ds.url_template
 
 
-def _check_url(url: str) -> None:
+def _check_url(url: str, *, first: bool = False) -> None:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
         raise FetchError(f"refusing a URL that is not HTTPS on an allowed host: {url}")
+    if first and not parsed.path.startswith(FIRST_URL_PATH_PREFIX):
+        raise FetchError(f"refusing a first URL outside {FIRST_URL_PATH_PREFIX}: {url}")
 
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -187,7 +199,10 @@ def raw_path(private_dir: str | Path, ds: Dataset, season: int | None) -> Path:
 
 
 def _make_dirs(private: Path, directory: Path) -> None:
-    """Create `directory` (under `private`) with mode 0700, refusing symlinks."""
+    """Create `directory` (under `private`) with mode 0700, refusing symlinks.
+
+    Existing directories on the way are tightened to 0700 too.
+    """
     current = private
     for part in directory.relative_to(private).parts:
         current = current / part
@@ -197,6 +212,7 @@ def _make_dirs(private: Path, directory: Path) -> None:
             os.mkdir(current, 0o700)
         elif not current.is_dir():
             raise ValueError(f"not a directory: {current}")
+        os.chmod(current, 0o700)
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -252,8 +268,9 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def _download(url: str, dest_dir: Path, opener: Callable[[str, float], Any],
-              max_bytes: int, timeout_s: float) -> tuple[str, str, int]:
+              max_bytes: int, timeout_s: float, max_wall_s: float) -> tuple[str, str, int]:
     """Download into a temporary file in `dest_dir`; return (temp path, sha256, size)."""
+    deadline = time.monotonic() + max_wall_s
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=dest_dir)
     digest, size = hashlib.sha256(), 0
     try:
@@ -269,6 +286,8 @@ def _download(url: str, dest_dir: Path, opener: Callable[[str, float], Any],
                         if not chunk:
                             break
                         size += len(chunk)
+                        if time.monotonic() > deadline:
+                            raise FetchError(f"{url} passed its {max_wall_s} s deadline")
                         if size > max_bytes:
                             raise FetchError(f"{url} is larger than {max_bytes} bytes")
                         digest.update(chunk)
@@ -290,22 +309,25 @@ def _download(url: str, dest_dir: Path, opener: Callable[[str, float], Any],
 def fetch(ds: Dataset, season: int | None, private_dir: str | Path, *,
           opener: Callable[[str, float], Any] = default_opener,
           max_bytes: int = DEFAULT_MAX_BYTES,
-          timeout_s: float = DEFAULT_TIMEOUT_S) -> FetchResult:
+          timeout_s: float = DEFAULT_TIMEOUT_S,
+          max_wall_s: float = DEFAULT_MAX_WALL_S) -> FetchResult:
     """Download `ds` for `season` into the private directory and record it."""
     if not isinstance(ds, Dataset):
         raise TypeError("ds must be a Dataset")
+    if ds.name not in DATASETS:  # its name becomes a path part
+        raise ValueError(f"not a registered dataset: {ds.name!r}")
     url = url_for(ds, season)
-    _check_url(url)
+    _check_url(url, first=True)  # before any request
     private = ensure_private_layout(private_dir)  # refuses paths inside a git tree
     dest = raw_path(private, ds, season)
     root = _raw_root(private)
     _make_dirs(private, dest.parent)
     manifest_path = root / "manifest.json"
     manifest = _read_manifest(manifest_path)  # a bad manifest stops before any download
-    tmp, sha256, size = _download(url, dest.parent, opener, max_bytes, timeout_s)
+    if os.path.islink(dest) or (os.path.lexists(dest) and not dest.is_file()):
+        raise FetchError(f"refusing a raw file path that is a symlink or not a file: {dest}")
+    tmp, sha256, size = _download(url, dest.parent, opener, max_bytes, timeout_s, max_wall_s)
     try:
-        if os.path.islink(dest):
-            raise ValueError(f"refusing a raw file that is a symlink: {dest}")
         os.replace(tmp, dest)
     except BaseException:
         if os.path.lexists(tmp):

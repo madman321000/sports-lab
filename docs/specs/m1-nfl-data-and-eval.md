@@ -33,6 +33,13 @@ package is named `data`).
      `<private>/data/raw/nflverse/<name>/<season>.csv` atomically (mode 0600) and a
      manifest entry (URL, sha256, bytes, fetched_at) in
      `<private>/data/raw/nflverse/manifest.json`. Tests use a fake opener.
+   - Implementation notes (within this design): GitHub serves release assets
+     through redirects, so the allowlist is GitHub's hosts (`github.com`, its two
+     release download hosts, and `raw.githubusercontent.com`), with the first
+     request's path required to start with `/nflverse/`. `schedules` is nflverse's
+     single `nfldata` games file for all seasons, stored as `<name>/all.csv`. Only
+     registered datasets are fetched. `timeout_s` limits each socket operation and
+     `max_wall_s` the whole download.
 
 2. **validate** (`research/nfl/validate.py`)
    - `load_csv(path, dataset) -> Table`, a thin typed wrapper over `csv`
