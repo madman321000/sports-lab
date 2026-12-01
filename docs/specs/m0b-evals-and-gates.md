@@ -264,6 +264,8 @@ and PR creation use a local bare remote and a fake `gh` executable, never GitHub
   `/approve` and merge it.
 - Add `protected-change-approved` to the cli PR (AGENTS.md Commands) and to the
   protection PR, if approved.
-- Create and push the `v0.1.0` tag on `main` after the last M0b PR merges (agents
-  never push tags).
+- Create and push the `v0.1.0` tag on `main` after the last M0b PR merges. Owner
+  decision (2026-11-30): `/next` may push it instead, as an annotated tag on
+  `origin/main`, once every other exit criterion is verified and the owner confirms
+  in the session (AGENTS.md rule 1); harness agents never push tags.
 - No accounts, tokens, or paid data are needed under the proposed answers.
