@@ -15,14 +15,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-from research.nfl.sources import (ALLOWED_HOSTS, DATASETS, FetchError,  # noqa: E402
-                                  SafeRedirectHandler, dataset, fetch, raw_path, url_for)
+from research.nfl.sources import (ALLOWED_HOSTS, DATASETS, USER_AGENT,  # noqa: E402
+                                  Dataset, FetchError, SafeRedirectHandler, dataset,
+                                  default_opener, fetch, raw_path, url_for)
 
 PAYLOAD = b"season,week,player_id\n2024,1,P1\n"
 
@@ -68,6 +70,11 @@ class SourcesCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.private = self.tmp / "private"
+
+    def raw_files(self) -> list[str]:
+        root = self.private / "data" / "raw" / "nflverse"
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) \
+            if root.exists() else []
 
     def manifest(self) -> dict:
         return json.loads((self.private / "data" / "raw" / "nflverse" / "manifest.json")
@@ -117,8 +124,9 @@ class TestFetch(SourcesCase):
         self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(result.sha256, hashlib.sha256(PAYLOAD).hexdigest())
         self.assertEqual(result.bytes, len(PAYLOAD))
-        self.assertEqual(opener.calls, [(url_for(DATASETS["player_week"], 2024),
-                                         opener.calls[0][1])])
+        self.assertEqual(opener.calls, [(url_for(DATASETS["player_week"], 2024), 120.0)])
+        manifest_file = self.private / "data" / "raw" / "nflverse" / "manifest.json"
+        self.assertEqual(manifest_file.stat().st_mode & 0o777, 0o600)
         entry = self.manifest()["player_week/2024"]
         self.assertEqual(entry["url"], url_for(DATASETS["player_week"], 2024))
         self.assertEqual(entry["sha256"], result.sha256)
@@ -131,6 +139,11 @@ class TestFetch(SourcesCase):
         self.assertEqual(set(manifest), {"player_week/2024", "rosters/2023"})
         self.assertEqual(manifest["player_week/2024"]["bytes"], 4)
         self.assertEqual(path.read_bytes(), b"new\n")
+        # A dataset that is one file for all seasons is stored as all.csv.
+        result = fetch(DATASETS["schedules"], None, self.private, opener=FakeOpener(b"g\n"))
+        self.assertEqual(result.path.name, "all.csv")
+        self.assertEqual(result.path.parent.name, "schedules")
+        self.assertIn("schedules/all", self.manifest())
 
     def test_fetch_refuses_other_hosts_and_http(self):
         ds = DATASETS["player_week"]
@@ -139,6 +152,7 @@ class TestFetch(SourcesCase):
                 with self.assertRaises(FetchError):
                     fetch(ds, 2024, self.private, opener=FakeOpener(final_url=final))
                 self.assertFalse(raw_path(self.private, ds, 2024).exists())
+                self.assertEqual(self.raw_files(), [])
         # Redirects to a host outside the allowlist, or to plain HTTP, are refused.
         handler = SafeRedirectHandler()
         request = urllib.request.Request(url_for(ds, 2024))
@@ -150,6 +164,40 @@ class TestFetch(SourcesCase):
                                            "https://objects.githubusercontent.com/x")
         self.assertEqual(allowed.full_url, "https://objects.githubusercontent.com/x")
 
+    def test_first_url_checked_before_any_request(self):
+        for template in ("http://github.com/nflverse/x_{season}.csv",
+                         "https://example.com/nflverse/x_{season}.csv",
+                         "https://github.com/someone-else/x_{season}.csv"):
+            with self.subTest(template=template):
+                ds = Dataset(name="player_week", url_template=template,
+                             key_columns=("a",), required_columns=("a",), row_bounds=(1, 2))
+                opener = FakeOpener()
+                with self.assertRaises((FetchError, ValueError)):
+                    fetch(ds, 2024, self.private, opener=opener)
+                self.assertEqual(opener.calls, [])
+                self.assertEqual(self.raw_files(), [])
+
+    def test_only_registered_datasets_are_fetched(self):
+        for name in ("../../models", "other"):
+            with self.subTest(name=name):
+                ds = Dataset(name=name, url_template=DATASETS["rosters"].url_template,
+                             key_columns=("a",), required_columns=("a",), row_bounds=(1, 2))
+                opener = FakeOpener()
+                with self.assertRaises(ValueError):
+                    fetch(ds, 2024, self.private, opener=opener)
+                self.assertEqual(opener.calls, [])
+        self.assertFalse((self.private / "models" / "2024.csv").exists())
+
+    def test_default_opener_uses_safe_redirects_user_agent_and_timeout(self):
+        fake = unittest.mock.MagicMock()
+        with unittest.mock.patch("urllib.request.build_opener", return_value=fake) as build:
+            default_opener("https://github.com/nflverse/x.csv", 5)
+        handlers = build.call_args.args
+        self.assertTrue(any(isinstance(h, SafeRedirectHandler) for h in handlers))
+        request = fake.open.call_args.args[0]
+        self.assertEqual(request.get_header("User-agent"), USER_AGENT)
+        self.assertEqual(fake.open.call_args.kwargs["timeout"], 5)
+
     def test_fetch_refuses_bad_status(self):
         with self.assertRaises(FetchError):
             fetch(DATASETS["player_week"], 2024, self.private, opener=FakeOpener(status=404))
@@ -159,6 +207,7 @@ class TestFetch(SourcesCase):
         with self.assertRaises(FetchError) as ctx:
             fetch(ds, 2024, self.private, opener=FakeOpener(b"x" * 101), max_bytes=100)
         self.assertIn("100", str(ctx.exception))
+        self.assertEqual(self.raw_files(), [])
         fetch(ds, 2024, self.private, opener=FakeOpener(b"x" * 100), max_bytes=100)
         opener = FakeOpener()
         fetch(ds, 2023, self.private, opener=opener, timeout_s=7)
@@ -173,6 +222,15 @@ class TestFetch(SourcesCase):
         for opener in (timing_out, refused):
             with self.subTest(opener=opener.__name__), self.assertRaises(FetchError):
                 fetch(ds, 2022, self.private, opener=opener)
+        # timeout_s is per read; a slow trickle is stopped by the max_wall_s deadline.
+        clock = iter(range(0, 10_000, 50))
+        with unittest.mock.patch("research.nfl.sources.time.monotonic",
+                                 side_effect=lambda: next(clock)):
+            with self.assertRaises(FetchError) as ctx:
+                fetch(ds, 2021, self.private, opener=FakeOpener(b"x" * 300_000),
+                      timeout_s=10, max_wall_s=100)
+        self.assertIn("deadline", str(ctx.exception))
+        self.assertFalse(raw_path(self.private, ds, 2021).exists())
 
     def test_fetch_refuses_paths_in_repo(self):
         repo = self.tmp / "repo"
@@ -208,10 +266,43 @@ class TestFetch(SourcesCase):
         ds = DATASETS["player_week"]
         fetch(ds, 2024, self.private, opener=FakeOpener())
         manifest = self.private / "data" / "raw" / "nflverse" / "manifest.json"
-        manifest.write_text("{not json")
+        good = json.loads(manifest.read_text())["player_week/2024"]
+        bad_texts = {
+            "not json": "{not json",
+            "top level list": "[]",
+            "duplicate keys": '{"a": %s, "a": %s}' % (json.dumps(good), json.dumps(good)),
+            "missing key": json.dumps({"a": {k: v for k, v in good.items() if k != "url"}}),
+            "extra key": json.dumps({"a": {**good, "extra": 1}}),
+            "bool bytes": json.dumps({"a": {**good, "bytes": True}}),
+        }
+        for label, text in bad_texts.items():
+            with self.subTest(case=label):
+                manifest.write_text(text)
+                opener = FakeOpener()
+                with self.assertRaises(FetchError):
+                    fetch(ds, 2023, self.private, opener=opener)
+                self.assertEqual(opener.calls, [])
+                self.assertFalse(raw_path(self.private, ds, 2023).exists())
+        manifest.unlink()
+        elsewhere = self.tmp / "elsewhere.json"
+        elsewhere.write_text("{}")
+        manifest.symlink_to(elsewhere)
         with self.assertRaises(FetchError):
             fetch(ds, 2023, self.private, opener=FakeOpener())
-        self.assertFalse(raw_path(self.private, ds, 2023).exists())
+
+    def test_existing_raw_dirs_tightened_and_directory_dest_refused(self):
+        root = self.private / "data" / "raw" / "nflverse"
+        root.mkdir(parents=True)
+        os.chmod(root, 0o755)
+        os.chmod(root.parent, 0o755)
+        fetch(DATASETS["rosters"], 2024, self.private, opener=FakeOpener())
+        self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(root.parent.stat().st_mode & 0o777, 0o700)
+        dest = raw_path(self.private, DATASETS["rosters"], 2023)
+        dest.mkdir()
+        with self.assertRaises(FetchError):
+            fetch(DATASETS["rosters"], 2023, self.private, opener=FakeOpener())
+        self.assertEqual(sorted(p.name for p in dest.parent.iterdir()), ["2023.csv", "2024.csv"])
 
 
 if __name__ == "__main__":
