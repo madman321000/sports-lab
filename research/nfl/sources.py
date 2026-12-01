@@ -8,25 +8,25 @@ nflverse files on GitHub; no key or account is needed. Asset and column names ch
 between nflverse releases, so they are pinned here and confirmed on the owner's first
 ingest; validation fails closed when a required column is missing.
 
-`fetch(dataset, season, private_dir, *, opener, max_bytes, timeout_s)` downloads one
-file and is the only network access in M1. It is run by the owner (`python3 -m
-research ingest`), never by an agent session, and tests always pass a fake opener.
-It fetches only registered datasets, and allows only HTTPS on the hosts in
-`ALLOWED_HOSTS` for the first request (whose path must also start with
+`fetch(dataset, season, private_dir, *, opener, max_bytes, timeout_s, max_wall_s)`
+downloads one file and is the only network access in M1. It is run by the owner
+(`python3 -m research ingest`), never by an agent session, and tests always pass a
+fake opener. It fetches only registered datasets, and allows only HTTPS on the hosts
+in `ALLOWED_HOSTS` for the first request (whose path must also start with
 `/nflverse/`), every redirect (`SafeRedirectHandler`, wired into `default_opener`),
 and the final URL. GitHub serves release assets through redirects to its download
 hosts, and `schedules` comes from the nflverse `nfldata` repository on
 `raw.githubusercontent.com`. It caps the size, each socket operation (`timeout_s`),
-and the whole download (`max_wall_s`). The file goes to `<private>/data/raw/nflverse/<name>/<season>.csv` (or
-`all.csv` for a dataset that is one file for all seasons) through a temporary file
-and a rename, so a failed download never leaves a partial file or replaces a good
-one. Each fetch records its URL, sha256, size, and time in
-`<private>/data/raw/nflverse/manifest.json` (read strictly before any download,
-replaced atomically after the raw file). If writing the manifest fails after the
-raw file was replaced, the two disagree; a sha256 mismatch means "fetch again".
-Fetches are run one at a time by the owner; the manifest is not locked.
-Directories are 0700 and files 0600; symlinks are refused; the private directory
-must be outside any git working tree. Raw data never enters the repo.
+and the whole download (`max_wall_s`). The file goes to
+`<private>/data/raw/nflverse/<name>/<season>.csv` (or `all.csv` for a dataset that is
+one file for all seasons) through a temporary file and a rename, so a failed download
+never leaves a partial file or replaces a good one. Each fetch records its URL,
+sha256, size, and time in `<private>/data/raw/nflverse/manifest.json` (read strictly
+before any download, replaced atomically after the raw file). If writing the manifest
+fails after the raw file was replaced, the two disagree; a sha256 mismatch means
+"fetch again". Fetches are run one at a time by the owner; the manifest is not
+locked. Directories are 0700 and files 0600; symlinks are refused; the private
+directory must be outside any git working tree. Raw data never enters the repo.
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ FIRST_URL_PATH_PREFIX = "/nflverse/"  # the first request goes to an nflverse re
 MAX_MANIFEST_BYTES = 10_000_000
 USER_AGENT = "sports-lab-ingest"
 _CHUNK = 1 << 16
+_monotonic = time.monotonic  # the deadline clock (patched in tests)
 _RELEASES = "https://github.com/nflverse/nflverse-data/releases/download"
 
 
@@ -155,8 +156,13 @@ def _check_url(url: str, *, first: bool = False) -> None:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
         raise FetchError(f"refusing a URL that is not HTTPS on an allowed host: {url}")
-    if first and not parsed.path.startswith(FIRST_URL_PATH_PREFIX):
-        raise FetchError(f"refusing a first URL outside {FIRST_URL_PATH_PREFIX}: {url}")
+    if first:
+        segments = parsed.path.split("/")
+        if (not parsed.path.startswith(FIRST_URL_PATH_PREFIX) or "%" in parsed.path
+                or any(seg in (".", "..") for seg in segments) or parsed.query
+                or parsed.fragment):
+            raise FetchError(f"refusing a first URL outside {FIRST_URL_PATH_PREFIX} "
+                             f"(or with dot segments, escapes, a query, or a fragment): {url}")
 
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -270,7 +276,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
 def _download(url: str, dest_dir: Path, opener: Callable[[str, float], Any],
               max_bytes: int, timeout_s: float, max_wall_s: float) -> tuple[str, str, int]:
     """Download into a temporary file in `dest_dir`; return (temp path, sha256, size)."""
-    deadline = time.monotonic() + max_wall_s
+    deadline = _monotonic() + max_wall_s
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=dest_dir)
     digest, size = hashlib.sha256(), 0
     try:
@@ -281,12 +287,15 @@ def _download(url: str, dest_dir: Path, opener: Callable[[str, float], Any],
                     if status != 200:
                         raise FetchError(f"HTTP {status} for {url}")
                     _check_url(response.geturl())
+                    # read1 returns after one socket read, so the deadline is checked
+                    # at least once per timeout_s even when a server trickles bytes.
+                    read = getattr(response, "read1", None) or response.read
                     while True:
-                        chunk = response.read(_CHUNK)
+                        chunk = read(_CHUNK)
                         if not chunk:
                             break
                         size += len(chunk)
-                        if time.monotonic() > deadline:
+                        if _monotonic() > deadline:
                             raise FetchError(f"{url} passed its {max_wall_s} s deadline")
                         if size > max_bytes:
                             raise FetchError(f"{url} is larger than {max_bytes} bytes")
@@ -314,7 +323,7 @@ def fetch(ds: Dataset, season: int | None, private_dir: str | Path, *,
     """Download `ds` for `season` into the private directory and record it."""
     if not isinstance(ds, Dataset):
         raise TypeError("ds must be a Dataset")
-    if ds.name not in DATASETS:  # its name becomes a path part
+    if DATASETS.get(ds.name) != ds:  # its name becomes a path part
         raise ValueError(f"not a registered dataset: {ds.name!r}")
     url = url_for(ds, season)
     _check_url(url, first=True)  # before any request
