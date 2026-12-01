@@ -1,0 +1,207 @@
+"""Tests for research/nfl/validate.py: loading raw nflverse CSVs and validating them.
+
+Every CSV here is synthetic (made-up ids and numbers) and written to a temporary
+directory; no real data is read.
+"""
+
+from __future__ import annotations
+
+import csv
+import dataclasses
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+from research.nfl.sources import DATASETS  # noqa: E402
+from research.nfl.validate import (MAX_CSV_BYTES, MAX_WEEK, Table,  # noqa: E402
+                                   ValidationReport, load_csv, validate)
+
+# A small player_week dataset: the real columns, but bounds sized for the fixtures.
+WEEKLY = dataclasses.replace(DATASETS["player_week"], row_bounds=(4, 50))
+SCHEDULES = dataclasses.replace(DATASETS["schedules"], row_bounds=(2, 10))
+
+
+def weekly_row(player: str, week: int, season: int = 2024, **overrides) -> dict:
+    row = {c: "0" for c in WEEKLY.required_columns}
+    row.update(player_id=player, player_display_name=f"Player {player}", position="WR",
+               team="AAA", season=str(season), week=str(week), season_type="REG",
+               opponent_team="BBB")
+    row.update({k: str(v) for k, v in overrides.items()})
+    return row
+
+
+def game_row(game: str, season: int, week: int) -> dict:
+    row = {c: "1" for c in SCHEDULES.required_columns}
+    row.update(game_id=game, season=str(season), week=str(week), game_type="REG")
+    return row
+
+
+class ValidateCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def write(self, rows: list[dict], name: str = "2024.csv",
+              columns: list[str] | None = None) -> Path:
+        path = self.tmp / name
+        columns = columns or list(rows[0])
+        with path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+        return path
+
+    def good_rows(self) -> list[dict]:
+        return [weekly_row(p, w) for w in (1, 2, 3) for p in ("P1", "P2")]
+
+    def kinds(self, report: ValidationReport) -> set[str]:
+        return {p.kind for p in report.problems}
+
+
+class TestLoadCsv(ValidateCase):
+    def test_load_csv_reads_rows_and_columns(self):
+        table = load_csv(self.write(self.good_rows()), WEEKLY)
+        self.assertIsInstance(table, Table)
+        self.assertEqual(table.dataset, "player_week")
+        self.assertEqual(len(table.rows), 6)
+        self.assertEqual(table.rows[0]["player_id"], "P1")
+        self.assertTrue(set(WEEKLY.required_columns) <= set(table.columns))
+        # A byte-order mark is accepted (some exports have one).
+        path = self.tmp / "bom.csv"
+        path.write_bytes(b"\xef\xbb\xbf" + self.write(self.good_rows()).read_bytes())
+        self.assertEqual(load_csv(path, WEEKLY).columns[0], WEEKLY.required_columns[0])
+
+    def test_missing_required_column_refused(self):
+        columns = [c for c in WEEKLY.required_columns if c != "receiving_yards"]
+        path = self.write(self.good_rows(), columns=columns)
+        with self.assertRaises(ValueError) as ctx:
+            load_csv(path, WEEKLY)
+        self.assertIn("receiving_yards", str(ctx.exception))
+
+    def test_malformed_files_refused(self):
+        good = self.write(self.good_rows())
+        header = good.read_text().splitlines()[0]
+        cases = {
+            "duplicate column": header + ",player_id\n",
+            "ragged row": header + "\n" + "x," * (header.count(",") + 3) + "x\n",
+            "short row": header + "\nP1,2024\n",
+            "empty": "",
+        }
+        for label, text in cases.items():
+            with self.subTest(case=label):
+                path = self.tmp / f"{label}.csv"
+                path.write_text(text)
+                with self.assertRaises(ValueError):
+                    load_csv(path, WEEKLY)
+        bad_utf8 = self.tmp / "bad.csv"
+        bad_utf8.write_bytes(good.read_bytes() + b"\xff\xfe\n")
+        with self.assertRaises(ValueError):
+            load_csv(bad_utf8, WEEKLY)
+
+    def test_refuses_links_non_files_and_oversized(self):
+        good = self.write(self.good_rows())
+        link = self.tmp / "link.csv"
+        link.symlink_to(good)
+        fifo = self.tmp / "fifo.csv"
+        os.mkfifo(fifo)
+        for path in (link, fifo, self.tmp, self.tmp / "missing.csv"):
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                load_csv(path, WEEKLY)
+        with self.assertRaises(ValueError):
+            load_csv(good, WEEKLY, max_bytes=10)
+        self.assertGreater(MAX_CSV_BYTES, 100_000_000)
+
+
+class TestValidate(ValidateCase):
+    def test_valid_fixture_passes(self):
+        report = validate(load_csv(self.write(self.good_rows()), WEEKLY), WEEKLY, 2024)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.problems, ())
+        self.assertEqual((report.dataset, report.season, report.rows), ("player_week", 2024, 6))
+
+    def test_duplicate_player_week_key_flagged(self):
+        rows = self.good_rows() + [weekly_row("P1", 2, receiving_yards=99)]
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        self.assertFalse(report.ok)
+        (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
+        self.assertEqual(problem.count, 1)
+        self.assertIn("P1", problem.detail)
+        # The same player and week in another season type is a different key.
+        post = self.good_rows() + [weekly_row("P1", 2, season_type="POST")]
+        self.assertTrue(validate(load_csv(self.write(post), WEEKLY), WEEKLY, 2024).ok)
+
+    def test_row_count_out_of_bounds_flagged(self):
+        few = validate(load_csv(self.write(self.good_rows()[:3]), WEEKLY), WEEKLY, 2024)
+        self.assertIn("row_count", self.kinds(few))
+        many = [weekly_row(f"P{i}", 1 + i % 3) for i in range(60)]
+        self.assertIn("row_count",
+                      self.kinds(validate(load_csv(self.write(many), WEEKLY), WEEKLY, 2024)))
+        # A week with no rows between two weeks that have rows is flagged too.
+        gap = [r for r in self.good_rows() if r["week"] != "2"]
+        self.assertIn("empty_week",
+                      self.kinds(validate(load_csv(self.write(gap), WEEKLY), WEEKLY, 2024)))
+
+    def test_week_out_of_range_flagged(self):
+        expected = {"0": "week_range", str(MAX_WEEK + 1): "week_range", "x": "bad_value",
+                    "": "missing_value"}
+        for week, kind in expected.items():
+            with self.subTest(week=week):
+                rows = self.good_rows() + [weekly_row("P9", 1, week=week)]
+                report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+                self.assertIn(kind, self.kinds(report))
+                self.assertFalse(report.ok)
+
+    def test_season_mismatch_flagged(self):
+        rows = self.good_rows() + [weekly_row("P9", 1, season=2023)]
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "season_mismatch"]
+        self.assertEqual(problem.count, 1)
+
+    def test_missing_key_values_flagged(self):
+        rows = self.good_rows() + [weekly_row("", 1)]
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        self.assertIn("missing_value", self.kinds(report))
+
+    def test_all_problems_reported_together(self):
+        rows = (self.good_rows()[:2] + [weekly_row("P1", 1)] + [weekly_row("", 2)]
+                + [weekly_row("P3", 30)] + [weekly_row("P4", 1, season=2022)])
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        self.assertEqual(self.kinds(report) & {"duplicate_key", "missing_value", "week_range",
+                                               "season_mismatch"},
+                         {"duplicate_key", "missing_value", "week_range", "season_mismatch"})
+        # Problems are sorted and each kind appears once with a count.
+        kinds = [p.kind for p in report.problems]
+        self.assertEqual(kinds, sorted(set(kinds)))
+        self.assertTrue(all(p.count >= 1 for p in report.problems))
+
+    def test_details_are_capped(self):
+        rows = [weekly_row(f"P{i}", 1) for i in range(30)] * 2
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
+        self.assertEqual(problem.count, 30)
+        self.assertLess(len(problem.detail), 400)
+
+    def test_all_season_file_is_filtered_to_the_season(self):
+        rows = [game_row(f"G{s}{i}", s, 1 + i % 2) for s in (2023, 2024) for i in range(4)]
+        table = load_csv(self.write(rows, "all.csv"), SCHEDULES)
+        report = validate(table, SCHEDULES, 2024)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.rows, 4)
+        self.assertIn("row_count", {p.kind for p in validate(table, SCHEDULES, 2020).problems})
+
+    def test_season_argument_checked(self):
+        table = load_csv(self.write(self.good_rows()), WEEKLY)
+        for bad in (None, "2024", True, 1990):
+            with self.subTest(season=bad), self.assertRaises((TypeError, ValueError)):
+                validate(table, WEEKLY, bad)
+        with self.assertRaises(ValueError):
+            validate(table, SCHEDULES, 2024)  # a table loaded for another dataset
+
+
+if __name__ == "__main__":
+    unittest.main()
