@@ -57,6 +57,16 @@ class SplitsTest(unittest.TestCase):
                 list(splits(seasons, weeks))
 
 
+class ConstantsTest(unittest.TestCase):
+    def test_local_constants_match_the_data_modules(self):
+        from research.eval import walkforward
+        from research.nfl import sources, validate
+        self.assertEqual((walkforward.MIN_SEASON, walkforward.MAX_SEASON),
+                         (sources.MIN_SEASON, sources.MAX_SEASON))
+        self.assertEqual((walkforward.MAX_WEEK, walkforward.REGULAR),
+                         (validate.MAX_WEEK, validate.REGULAR))
+
+
 class HistoryTest(unittest.TestCase):
     ROWS = [row("p1", 2022, 17, receiving_yards=7),
             row("p1", 2022, 19, season_type="POST", receiving_yards=9),
@@ -78,6 +88,15 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(history.values("p3", "receiving_yards"), ())
         self.assertEqual([r["week"] for r in history.player_rows("p1")], ["17", "19", "1", "2"])
 
+    def test_history_sorts_rows_in_walk_forward_order(self):
+        history = History(list(reversed(self.ROWS)), 2023, 3)
+        self.assertEqual(history.values("p1", "receiving_yards"), (7.0, 9.0, 10.0, 20.0))
+        self.assertEqual([(r["season"], r["week"]) for r in history.rows],
+                         [("2022", "17"), ("2022", "19"), ("2023", "1"), ("2023", "2"),
+                          ("2023", "2")])
+        self.assertEqual([r["player_id"] for r in history.rows if r["week"] == "2"],
+                         ["p1", "p2"])  # ties sorted by player, not input order
+
     def test_history_is_a_read_only_copy(self):
         source = [dict(r) for r in self.ROWS]
         history = History(source, 2023, 3)
@@ -88,6 +107,8 @@ class HistoryTest(unittest.TestCase):
             history.rows[0]["receiving_yards"] = "1"
         with self.assertRaises(AttributeError):
             history.week = 99
+        with self.assertRaises(AttributeError):
+            del history._rows
 
     def test_history_numbers_compare_as_numbers(self):
         history = History([row("p1", 2023, 2), {**row("p1", 2023, 10), "week": "010"},
