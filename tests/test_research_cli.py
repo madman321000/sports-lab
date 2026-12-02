@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import http.client
 import io
 import os
 import shutil
@@ -91,14 +92,16 @@ class FakeResponse:
 
 
 class FakeOpener:
-    def __init__(self, body: bytes = b"a,b\n1,2\n", fail_on: str | None = None):
+    def __init__(self, body: bytes = b"a,b\n1,2\n", fail_on: str | None = None,
+                 error: Exception | None = None):
         self.body, self.fail_on = body, fail_on
+        self.error = error or OSError("synthetic network failure")
         self.calls: list[str] = []
 
     def __call__(self, url: str, timeout: float) -> FakeResponse:
         self.calls.append(url)
         if self.fail_on and self.fail_on in url:
-            raise OSError("synthetic network failure")
+            raise self.error
         return FakeResponse(url, self.body)
 
 
@@ -175,6 +178,12 @@ class IngestTest(CliCase):
         self.assertIn("rosters", err)
         self.assertTrue(opener.calls[-1].count("roster"))
 
+    def test_ingest_reports_a_truncated_response(self):
+        opener = FakeOpener(fail_on="player_week", error=http.client.IncompleteRead(b"x", 10))
+        code, _, err = self.run_main(["ingest", "--seasons", "2023"], opener=opener)
+        self.assertEqual(code, 1)
+        self.assertIn("player_week 2023: FAILED", err)
+
     def test_bad_seasons_are_usage_errors(self):
         for seasons in ("2024-2023", "abc", "2023-", "1990", "2023-2024-2025", " 2023"):
             with self.subTest(seasons=seasons):
@@ -230,7 +239,10 @@ class ValidateTest(CliCase):
 
     def test_validate_refuses_holdout(self):
         self.write_player_week(HOLDOUT_SEASON)
-        code, _, err = self.run_main(["validate", "--seasons", str(HOLDOUT_SEASON)])
+        with mock.patch("research.__main__.load_csv",
+                        side_effect=AssertionError("a file was read")) as load:
+            code, _, err = self.run_main(["validate", "--seasons", str(HOLDOUT_SEASON)])
+        load.assert_not_called()
         self.assertEqual(code, 2)
         self.assertIn("holdout", err)
 
@@ -295,11 +307,13 @@ class BaselinesTest(CliCase):
         self.assertEqual([p.read_bytes() for p in self.baseline_csvs()], before)
 
     def test_baselines_refuses_holdout_before_reading(self):
-        path = raw_path(self.private, PLAYER_WEEK, HOLDOUT_SEASON)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        os.mkfifo(path)  # reading it would block; the refusal must come first
-        code, _, err = self.run_main(["baselines", "--seasons",
-                                      f"{HOLDOUT_SEASON - 1}-{HOLDOUT_SEASON}"])
+        self.write_player_week(HOLDOUT_SEASON - 1, players=4, weeks=2)
+        self.write_player_week(HOLDOUT_SEASON, players=4, weeks=2)
+        with mock.patch("research.__main__.load_csv",
+                        side_effect=AssertionError("a file was read")) as load:
+            code, _, err = self.run_main(["baselines", "--seasons",
+                                          f"{HOLDOUT_SEASON - 1}-{HOLDOUT_SEASON}"])
+        load.assert_not_called()
         self.assertEqual(code, 2)
         self.assertIn("holdout", err)
         self.assertEqual(self.baseline_csvs(), [])
