@@ -123,6 +123,12 @@ class TestRegistry(SourcesCase):
                 self.assertIn(urllib.request.urlparse(url).hostname, ALLOWED_HOSTS)
         self.assertEqual(DATASETS["player_week"].key_columns,
                          ("player_id", "season", "week", "season_type"))
+        # A player traded mid-week has an injury row for each team.
+        self.assertEqual(DATASETS["injuries"].key_columns,
+                         ("season", "game_type", "week", "team", "gsis_id"))
+        # Weekly player stats include every player with a stat line, not only offense.
+        lo, hi = DATASETS["player_week"].row_bounds
+        self.assertTrue(lo <= 15_000 and 20_000 <= hi <= 30_000)
         self.assertIs(dataset("rosters"), DATASETS["rosters"])
         with self.assertRaises(KeyError):
             dataset("odds")
