@@ -55,6 +55,19 @@ jobs:
               ".gitignore",
               "AGENTS.md",
               "CLAUDE.md",
+              "research/eval/",
+              "tests/fixtures/nfl/",
+              "tests/test_research_leakage.py",
+              "tests/test_research_walkforward.py",
+              "tests/test_research_baselines.py",
+              "harness/evals.py",
+              "harness/eval_compare.py",
+              "harness/sabotage.py",
+              "harness/test_runs.py",
+              "harness/_test_recorder.py",
+              "harness/bundle.py",
+              "harness/review.py",
+              "harness/publish.py",
           )
           MAX_FILE_PAGES = 30  # the API lists at most 3000 files per PR
 

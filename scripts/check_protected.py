@@ -26,6 +26,21 @@ PROTECTED = (
     ".gitignore",
     "AGENTS.md",
     "CLAUDE.md",
+    # M1: the evaluation module, its fixtures, and the tests that prove it.
+    "research/eval/",
+    "tests/fixtures/nfl/",
+    "tests/test_research_leakage.py",
+    "tests/test_research_walkforward.py",
+    "tests/test_research_baselines.py",
+    # M0b gate modules, so agents cannot weaken their own gates.
+    "harness/evals.py",
+    "harness/eval_compare.py",
+    "harness/sabotage.py",
+    "harness/test_runs.py",
+    "harness/_test_recorder.py",
+    "harness/bundle.py",
+    "harness/review.py",
+    "harness/publish.py",
 )
 
 
