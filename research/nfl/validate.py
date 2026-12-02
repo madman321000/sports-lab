@@ -10,10 +10,22 @@ still loads; the row-count and per-week checks below, and the manifest sha256, a
 what catch that.) All values stay strings
 (`Table`); typing happens where they are used.
 
-`validate(table, dataset, season)` returns a `ValidationReport` that collects every
-problem, one `Problem(kind, count, detail)` per kind, sorted by kind:
+Upstream files carry a few rows that are not player or game records, so `load_csv`
+drops two kinds of row and records each one in `Table.dropped` with its season:
 
-- `missing_value`: a key column, or the week, is empty;
+- `blank_id`: an identity key column (any key column other than season, week,
+  `season_type`, and `game_type`, for example `player_id` or `gsis_id`) is empty.
+  A blank season or week is never dropped; it stays a problem below.
+- `exact_duplicate`: every value repeats an earlier row. Rows that share a key but
+  differ anywhere are kept and flagged as `duplicate_key`.
+
+`validate(table, dataset, season)` returns a `ValidationReport` that collects every
+problem, one `Problem(kind, count, detail)` per kind, sorted by kind, and the
+season's dropped-row counts in `dropped`:
+
+- `missing_value`: a season or week key column, or the week, is empty;
+- `dropped_rows`: more than `MAX_DROPPED_FRACTION` of the season's rows were
+  dropped by `load_csv` (a broken file, not a few stray upstream rows);
 - `duplicate_key`: two rows share the dataset's key (for `player_week`:
   `player_id, season, week, season_type`); `count` is the number of extra rows;
 - `bad_value`: a season or week that is not a plain integer (digits, optional minus),
@@ -63,12 +75,16 @@ MAX_WEEK = 22  # regular season (at most 18 weeks) plus the playoffs
 MAX_EXAMPLES = 5
 MAX_DETAIL_CHARS = 300
 THIN_WEEK_FRACTION = 0.5  # a regular-season week below this share of the median week
+MAX_DROPPED_FRACTION = 0.01  # dropped rows above this share of a season's kept rows fail
+DROP_KINDS = ("blank_id", "exact_duplicate")
+# Key columns that place a row in a season or week; blank ones are problems, not drops.
+_PLACEMENT_COLUMNS = frozenset({"season", "week", "season_type", "game_type"})
 REGULAR = "REG"
 # season_type (player_week) and game_type (schedules, injuries, snaps) values.
 SEASON_TYPES = frozenset({"REG", "POST", "WC", "DIV", "CON", "SB"})
 _INT_RE = re.compile(r"^-?[0-9]+$")
-KINDS = ("bad_value", "duplicate_key", "empty_week", "missing_value", "row_count",
-         "season_mismatch", "thin_week", "week_range")
+KINDS = ("bad_value", "dropped_rows", "duplicate_key", "empty_week", "missing_value",
+         "row_count", "season_mismatch", "thin_week", "week_range")
 
 
 @dataclass(frozen=True)
@@ -76,6 +92,7 @@ class Table:
     dataset: str
     columns: tuple[str, ...]
     rows: tuple[Mapping[str, str], ...]
+    dropped: tuple[tuple[str, str], ...] = ()  # (kind, raw season) per dropped row
 
 
 @dataclass(frozen=True)
@@ -91,6 +108,7 @@ class ValidationReport:
     season: int
     rows: int  # rows checked for this season
     problems: tuple[Problem, ...]
+    dropped: tuple[tuple[str, int], ...] = ()  # (kind, count) for this season, by kind
 
     @property
     def ok(self) -> bool:
@@ -133,16 +151,29 @@ def load_csv(path: str | Path, dataset: Dataset, *, max_bytes: int = MAX_CSV_BYT
     missing = [c for c in dataset.required_columns if c not in columns]
     if missing:
         raise ValueError(f"{path}: missing required columns for {dataset.name}: {missing}")
+    ids = [c for c in dataset.key_columns if c not in _PLACEMENT_COLUMNS]
     rows = []
+    dropped = []
+    seen: set[tuple[str, ...]] = set()
     try:
         for values in reader:
             if len(values) != len(columns):
                 raise ValueError(f"{path}: the record ending on line {reader.line_num} has "
                                  f"{len(values)} fields, the header has {len(columns)}")
-            rows.append(dict(zip(columns, values)))
+            row = dict(zip(columns, values))
+            if any(not row[c].strip() for c in ids):
+                dropped.append(("blank_id", row["season"] if "season" in row else ""))
+                continue
+            record = tuple(values)
+            if record in seen:
+                dropped.append(("exact_duplicate", row["season"] if "season" in row else ""))
+                continue
+            seen.add(record)
+            rows.append(row)
     except csv.Error as exc:
         raise ValueError(f"{path}: bad CSV: {exc}") from None
-    return Table(dataset=dataset.name, columns=columns, rows=tuple(rows))
+    return Table(dataset=dataset.name, columns=columns, rows=tuple(rows),
+                 dropped=tuple(dropped))
 
 
 def _int(value: str) -> int | None:
@@ -244,6 +275,11 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
         if n > 1:
             problems.add("duplicate_key", repr("/".join(key)), count=n - 1)
 
+    dropped = Counter(kind for kind, raw in table.dropped if _int(raw) == season)
+    total = sum(dropped.values())
+    if total > MAX_DROPPED_FRACTION * len(rows):
+        problems.add("dropped_rows", f"{total} rows dropped for {season}, {len(rows)} kept",
+                     count=total)
     low, high = dataset.row_bounds
     if not low <= len(rows) <= high:
         problems.add("row_count", f"{len(rows)} rows for {season}, expected {low}..{high}")
@@ -259,4 +295,5 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
             elif week < last and count < THIN_WEEK_FRACTION * median:
                 problems.add("thin_week", f"week {week}: {count} rows, median {median:g}")
     return ValidationReport(dataset=dataset.name, season=season, rows=len(rows),
-                            problems=problems.report())
+                            problems=problems.report(),
+                            dropped=tuple((k, dropped[k]) for k in DROP_KINDS if dropped[k]))
