@@ -99,6 +99,15 @@ package is named `data`).
    (`harness/evals.py`, `eval_compare.py`, `sabotage.py`, `test_runs.py`,
    `_test_recorder.py`, `bundle.py`, `review.py`, `publish.py`; M0b open question 2).
 
+7. **real-data** (`research/nfl/validate.py`, `research/nfl/sources.py`): fixes found
+   on the first owner-run ingest, with the owner's decisions of 2026-12-02. The
+   `player_week` row bounds fit the real files, which hold every player with a stat
+   line. `load_csv` drops rows with a blank identity key column and rows that exactly
+   repeat an earlier row, and `validate` reports their counts per season and fails
+   when more than 1% of a season's rows were dropped. Rows that share a key but differ
+   still fail as `duplicate_key`. The injuries key gains `team`, since a player traded
+   mid-week has a row for each team.
+
 ## 3. Tests first
 
 - `tests/test_research_sources.py`: `test_registry_has_all_datasets`,
@@ -123,6 +132,13 @@ package is named `data`).
 - `tests/test_research_cli.py`: `test_validate_command`,
   `test_baselines_command_reproducible` (run twice on fixtures, byte-identical
   CSV), `test_ingest_needs_private_dir`, `test_ingest_uses_fake_opener_in_tests`.
+- `tests/test_research_validate.py` (extended in module 7):
+  `test_blank_id_rows_dropped_and_counted`,
+  `test_exact_duplicate_rows_dropped_and_counted`,
+  `test_conflicting_duplicates_are_not_dropped`, `test_too_many_dropped_rows_flagged`,
+  `test_dropped_rows_counted_per_season`, `test_blank_roster_id_dropped`,
+  `test_blank_season_or_week_in_a_key_still_flagged`; `tests/test_research_cli.py`:
+  `test_validate_prints_dropped_counts`.
 - `tests/test_check_protected.py` (extended in module 6):
   `test_research_eval_protected`.
 
