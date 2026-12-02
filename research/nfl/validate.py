@@ -33,7 +33,8 @@ season's dropped-row counts in `dropped`:
 - `bad_value`: a season or week that is not a plain integer (digits, optional minus),
   or a `season_type`/`game_type` outside `SEASON_TYPES`;
 - `week_range`: a week outside 1..`MAX_WEEK`;
-- `season_mismatch`: in a per-season file, a row from another season;
+- `season_mismatch`: in a per-season file, a row from another season, kept or
+  dropped;
 - `row_count`: the season's rows fall outside `dataset.row_bounds`;
 - `empty_week`: a regular-season week with no rows, from week 1 to the last one seen;
 - `thin_week`: a regular-season week before the last one seen with fewer than
@@ -246,6 +247,10 @@ def validate(table: Table, dataset: Dataset, season: int) -> ValidationReport:
                 problems.add("season_mismatch", f"record {record}: season {row_season}")
             continue  # other seasons are left out of every other check
         rows.append((record, row))
+    if dataset.per_season:  # dropped rows of another season are mismatches too
+        for kind, raw in table.dropped:
+            if _int(raw) != season:
+                problems.add("season_mismatch", f"a dropped {kind} row: season {_int(raw)}")
 
     # Week checks apply to datasets with a row per week. In rosters, for example, week
     # is the last week a player was listed, not a count of rows per week.
