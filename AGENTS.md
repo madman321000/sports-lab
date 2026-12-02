@@ -38,6 +38,10 @@ Only these exist. Do not assume a command exists until it is listed here.
   - Record a reviewer's verdict: `python3 -m harness review --run-id ID --record FILE`
   - Acknowledge sabotage findings: `python3 -m harness acknowledge --run-id ID FINDING_ID...`
   - Publish the reviewed head: `python3 -m harness publish --run-id ID [--dry-run]`
+- NFL data and evaluation (needs `SPORTS_LAB_PRIVATE_DIR`; `--seasons` is a season or a range like `2018-2024`; `validate` and `baselines` refuse the holdout season):
+  - Download nflverse data (network; owner only): `python3 -m research ingest --seasons A-B [--datasets ...]`
+  - Validate the raw files: `python3 -m research validate --seasons A-B [--datasets ...]`
+  - Baseline error tables by position and stat: `python3 -m research baselines --seasons A-B [--positions ...] [--stats ...] [--baselines ...] [--last-n N] [--run-id ID]`
 
 TODO, not built yet: install, lint.
 
