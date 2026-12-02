@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -53,6 +54,22 @@ class TestEvalProtection(unittest.TestCase):
             path = f"harness/{name}.py"
             with self.subTest(path=path):
                 self.assertEqual(check_protected.protected_hits([path]), [path])
+
+    def test_harness_policy_refuses_writes_to_new_entries(self):
+        sys.path.insert(0, str(REPO_ROOT))
+        from harness.policy import ApprovalMode, Policy
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            ws.mkdir()
+            p = Policy(ws, ("*",), ("*",), [], ApprovalMode.DENY, private_dir=Path(tmp) / "private")
+            for path in ["research/eval/walkforward.py", "Research/Eval/x.py",
+                         "tests/fixtures/nfl/a.csv", "tests/Test_Research_Leakage.py",
+                         "harness/publish.py", "HARNESS/Sabotage.py"]:
+                with self.subTest(path=path):
+                    self.assertFalse(p.check_write(path).allowed)
+            for path in ["research/nfl/x.py", "research/experiments/x.py", "harness/loop.py"]:
+                with self.subTest(path=path):
+                    self.assertTrue(p.check_write(path).allowed)
 
     def test_research_eval_needs_label(self):
         env = dict(os.environ, LABELS_JSON="[]")
