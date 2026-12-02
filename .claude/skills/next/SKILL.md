@@ -21,7 +21,12 @@ Stop, say exactly what is needed and why, and wait, when the work would:
 
 - change a protected path: `.github/`, `.githooks/`, `.claude/`, `CLAUDE.md`,
   `AGENTS.md` (except adding Commands entries, see step 5), `.gitignore`, `scripts/guard.py`, `scripts/check_readme.py`,
-  `scripts/check_protected.py`, or (from M1) eval code, eval fixtures, or the holdout.
+  `scripts/check_protected.py`, the eval code, fixtures, and tests (`research/eval/`,
+  `tests/fixtures/nfl/`, `tests/test_research_leakage.py`,
+  `tests/test_research_walkforward.py`, `tests/test_research_baselines.py`), the M0b
+  gate modules (`harness/evals.py`, `harness/eval_compare.py`, `harness/sabotage.py`,
+  `harness/test_runs.py`, `harness/_test_recorder.py`, `harness/bundle.py`,
+  `harness/review.py`, `harness/publish.py`), or the holdout.
   Only the owner may add the `protected-change-approved` label;
 - touch eval or holdout code, or read the holdout season;
 - put private data, models, traces, notes, metrics, or findings into git or onto
