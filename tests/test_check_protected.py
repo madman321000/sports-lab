@@ -30,6 +30,38 @@ class TestProtectedHits(unittest.TestCase):
                 self.assertEqual(check_protected.protected_hits([path]), [])
 
 
+class TestEvalProtection(unittest.TestCase):
+    def test_research_eval_protected(self):
+        for path in ["research/eval/walkforward.py", "research/eval/baselines.py",
+                     "research/eval/__init__.py", "research/eval/new_module.py",
+                     "tests/fixtures/nfl/player_week.csv",
+                     "tests/test_research_leakage.py", "tests/test_research_walkforward.py",
+                     "tests/test_research_baselines.py"]:
+            with self.subTest(path=path):
+                self.assertEqual(check_protected.protected_hits([path]), [path])
+
+    def test_research_editable_paths_not_protected(self):
+        for path in ["research/__main__.py", "research/nfl/sources.py",
+                     "research/experiments/x.py", "research/evaluation.py",
+                     "tests/test_research_cli.py", "tests/fixtures/other.csv"]:
+            with self.subTest(path=path):
+                self.assertEqual(check_protected.protected_hits([path]), [])
+
+    def test_m0b_gate_modules_protected(self):
+        for name in ["evals", "eval_compare", "sabotage", "test_runs", "_test_recorder",
+                     "bundle", "review", "publish"]:
+            path = f"harness/{name}.py"
+            with self.subTest(path=path):
+                self.assertEqual(check_protected.protected_hits([path]), [path])
+
+    def test_research_eval_needs_label(self):
+        env = dict(os.environ, LABELS_JSON="[]")
+        res = subprocess.run([sys.executable, str(SCRIPT)],
+                             input="research/eval/walkforward.py\n", text=True, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(res.returncode, 1, res.stdout)
+
+
 class TestCli(unittest.TestCase):
     def run_check(self, paths, labels):
         env = dict(os.environ, LABELS_JSON=json.dumps(labels))
