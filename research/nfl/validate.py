@@ -11,7 +11,9 @@ what catch that.) All values stay strings
 (`Table`); typing happens where they are used.
 
 Upstream files carry a few rows that are not player or game records, so `load_csv`
-drops two kinds of row and records each one in `Table.dropped` with its season:
+drops two kinds of row and records each one in `Table.dropped` with its season. Only
+a row whose season is a plain integer is dropped; any other row is kept, so
+`validate` flags it and nothing is lost uncounted:
 
 - `blank_id`: an identity key column (any key column other than season, week,
   `season_type`, and `game_type`, for example `player_id` or `gsis_id`) is empty.
@@ -24,8 +26,8 @@ problem, one `Problem(kind, count, detail)` per kind, sorted by kind, and the
 season's dropped-row counts in `dropped`:
 
 - `missing_value`: a season or week key column, or the week, is empty;
-- `dropped_rows`: more than `MAX_DROPPED_FRACTION` of the season's rows were
-  dropped by `load_csv` (a broken file, not a few stray upstream rows);
+- `dropped_rows`: `load_csv` dropped more rows than `MAX_DROPPED_FRACTION` of the
+  season's kept rows (a broken file, not a few stray upstream rows);
 - `duplicate_key`: two rows share the dataset's key (for `player_week`:
   `player_id, season, week, season_type`); `count` is the number of extra rows;
 - `bad_value`: a season or week that is not a plain integer (digits, optional minus),
@@ -161,14 +163,18 @@ def load_csv(path: str | Path, dataset: Dataset, *, max_bytes: int = MAX_CSV_BYT
                 raise ValueError(f"{path}: the record ending on line {reader.line_num} has "
                                  f"{len(values)} fields, the header has {len(columns)}")
             row = dict(zip(columns, values))
-            if any(not row[c].strip() for c in ids):
-                dropped.append(("blank_id", row["season"] if "season" in row else ""))
-                continue
-            record = tuple(values)
-            if record in seen:
-                dropped.append(("exact_duplicate", row["season"] if "season" in row else ""))
-                continue
-            seen.add(record)
+            season = row.get("season", "")
+            # Only rows placed in a season are dropped, so each drop is counted for its
+            # season; a row without one is kept and flagged by `validate`.
+            if _int(season) is not None:
+                if any(not row[c].strip() for c in ids):
+                    dropped.append(("blank_id", season))
+                    continue
+                record = tuple(values)
+                if record in seen:
+                    dropped.append(("exact_duplicate", season))
+                    continue
+                seen.add(record)
             rows.append(row)
     except csv.Error as exc:
         raise ValueError(f"{path}: bad CSV: {exc}") from None

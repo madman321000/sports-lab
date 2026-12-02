@@ -103,8 +103,9 @@ package is named `data`).
    on the first owner-run ingest, with the owner's decisions of 2026-12-02. The
    `player_week` row bounds fit the real files, which hold every player with a stat
    line. `load_csv` drops rows with a blank identity key column and rows that exactly
-   repeat an earlier row, and `validate` reports their counts per season and fails
-   when more than 1% of a season's rows were dropped. Rows that share a key but differ
+   repeat an earlier row (only rows whose season parses, so none goes uncounted), and
+   `validate` reports their counts per season and fails when the dropped rows exceed
+   1% of the season's kept rows. Rows that share a key but differ
    still fail as `duplicate_key`. The injuries key gains `team`, since a player traded
    mid-week has a row for each team.
 
