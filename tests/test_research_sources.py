@@ -128,7 +128,7 @@ class TestRegistry(SourcesCase):
                          ("season", "game_type", "week", "team", "gsis_id"))
         # Weekly player stats include every player with a stat line, not only offense.
         lo, hi = DATASETS["player_week"].row_bounds
-        self.assertTrue(lo <= 15_000 and 20_000 <= hi)
+        self.assertTrue(lo <= 15_000 and 20_000 <= hi <= 30_000)
         self.assertIs(dataset("rosters"), DATASETS["rosters"])
         with self.assertRaises(KeyError):
             dataset("odds")

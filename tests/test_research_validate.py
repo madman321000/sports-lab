@@ -352,6 +352,23 @@ class TestDroppedRows(ValidateCase):
         self.assertEqual(validate(table, wide, 2023).dropped, (("blank_id", 1),))
         self.assertEqual(validate(table, wide, 2024).dropped, (("exact_duplicate", 1),))
 
+    def test_rows_without_a_season_are_never_dropped(self):
+        # A blank id or a repeated row is dropped only when its season parses, so a
+        # row that cannot be placed in a season is always flagged, never lost.
+        blank_both = self.big_rows() + [weekly_row("", 1, season="")]
+        report = validate(load_csv(self.write(blank_both), WIDE), WIDE, 2024)
+        self.assertIn("bad_value", self.kinds(report))
+        self.assertEqual(report.dropped, ())
+        empty = self.big_rows() + [{c: "" for c in WIDE.required_columns}] * 200
+        report = validate(load_csv(self.write(empty), WIDE), WIDE, 2024)
+        self.assertFalse(report.ok)
+        (problem,) = [p for p in report.problems if p.kind == "bad_value"]
+        self.assertEqual(problem.count, 200)
+        bad_dup = self.big_rows() + [weekly_row("P1", 1, season="x")] * 2
+        report = validate(load_csv(self.write(bad_dup), WIDE), WIDE, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "bad_value"]
+        self.assertEqual(problem.count, 2)
+
     def test_blank_roster_id_dropped(self):
         rows = []
         for i in range(120):
