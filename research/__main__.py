@@ -21,11 +21,14 @@ reads or writes only there. `--seasons` is one season (`2023`) or an inclusive r
   `<run-id>-std.csv`, `last_n` as `<run-id>-last<N>.csv`), prints each error table,
   and saves it with `save_error_table` under `<private>/evals/baselines/`. Runs are
   deterministic: the same seasons and options give byte-identical CSVs. A run id that
-  already has a report is refused before anything is written. Exit 0 on success, 2 on
-  any error.
+  already has a report is refused before anything is written. It does not validate
+  what it loads (a row of another season in a file would be scored twice), so run
+  `validate` on the same seasons first. Exit 0 on success, 2 on any error.
 
 `validate` and `baselines` refuse a range that includes `HOLDOUT_SEASON` before
-reading any file (exit 2); only `ingest` may download the holdout season, so it exists
+reading any file (exit 2), and never validate or report the holdout season (the
+all-seasons `schedules` file is loaded whole, but only the requested seasons are
+checked); only `ingest` may download the holdout season, so it exists
 for the owner's final confirmation run. Error tables and validation details are
 private: they go to the owner's terminal and the private directory, never into git or
 PR text.
@@ -35,13 +38,14 @@ from __future__ import annotations
 
 import argparse
 import functools
+import http.client
 import os
 import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from harness.workspace import _check_run_id, ensure_private_layout, new_run_id
+from harness.workspace import RUN_ID_RE, ensure_private_layout, new_run_id
 from research.eval.baselines import last_n_mean, season_to_date_mean
 from research.eval.walkforward import (HOLDOUT_SEASON, HoldoutError, evaluate,
                                        save_error_table)
@@ -105,7 +109,7 @@ def cmd_ingest(args: argparse.Namespace, opener: Callable[[str, float], Any]) ->
             label = f"{name} {season if season is not None else 'all'}"
             try:
                 result = fetch(ds, season, private, opener=opener)
-            except (FetchError, OSError, ValueError) as exc:
+            except (FetchError, OSError, ValueError, http.client.HTTPException) as exc:
                 print(f"{label}: FAILED: {exc}", file=sys.stderr)
                 return 1
             print(f"{label}: {result.bytes} bytes, sha256 {result.sha256[:12]}, "
@@ -169,7 +173,7 @@ def cmd_baselines(args: argparse.Namespace) -> int:
     _refuse_holdout(seasons)  # before any file is read
     if args.last_n < 1:
         raise UsageError(f"--last-n must be at least 1: {args.last_n}")
-    run_id = _check_run_id(args.run_id) if args.run_id else new_run_id()
+    run_id = args.run_id or new_run_id()
     private = _private()
     predictors = {"season_to_date": ("std", season_to_date_mean),
                   "last_n": (f"last{args.last_n}",
@@ -177,7 +181,9 @@ def cmd_baselines(args: argparse.Namespace) -> int:
     chosen = [predictors[b] for b in BASELINES if b in set(args.baselines)]
     directory = private / "evals" / "baselines"
     for suffix, _ in chosen:
-        _check_run_id(f"{run_id}-{suffix}")
+        if not RUN_ID_RE.match(f"{run_id}-{suffix}"):
+            raise UsageError(f"--run-id must match {RUN_ID_RE.pattern} with its suffix: "
+                             f"{run_id}")
         if os.path.lexists(directory / f"{run_id}-{suffix}.csv"):
             raise UsageError(f"a report for run id {run_id} already exists; it is never "
                              f"overwritten")
@@ -225,7 +231,7 @@ def main(argv: list[str] | None = None, *,
         if args.command == "validate":
             return cmd_validate(args)
         return cmd_baselines(args)
-    except (UsageError, HoldoutError, OSError, TypeError, ValueError) as exc:
+    except (UsageError, HoldoutError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
