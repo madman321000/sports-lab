@@ -369,6 +369,17 @@ class TestDroppedRows(ValidateCase):
         (problem,) = [p for p in report.problems if p.kind == "bad_value"]
         self.assertEqual(problem.count, 2)
 
+    def test_dropped_rows_of_another_season_flagged_in_a_per_season_file(self):
+        other = [weekly_row("", 1, season=2022, receiving_yards=i) for i in range(200)]
+        report = validate(load_csv(self.write(self.big_rows() + other), WIDE), WIDE, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "season_mismatch"]
+        self.assertEqual(problem.count, 200)
+        self.assertEqual(report.dropped, ())
+        copies = self.big_rows() + [weekly_row("P1", 1, season=2022)] * 3
+        report = validate(load_csv(self.write(copies), WIDE), WIDE, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "season_mismatch"]
+        self.assertEqual(problem.count, 3)
+
     def test_blank_roster_id_dropped(self):
         rows = []
         for i in range(120):
