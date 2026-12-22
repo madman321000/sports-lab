@@ -103,7 +103,7 @@ DATASETS: dict[str, Dataset] = {d.name: d for d in (
                           "passing_yards", "passing_tds", "rushing_yards", "rushing_tds",
                           "receptions", "targets", "receiving_yards", "receiving_tds",
                           "fantasy_points", "fantasy_points_ppr"),
-        row_bounds=(3_000, 12_000),
+        row_bounds=(12_000, 25_000),  # every player with a stat line, defense included
     ),
     Dataset(
         name="rosters",
@@ -115,7 +115,7 @@ DATASETS: dict[str, Dataset] = {d.name: d for d in (
     Dataset(
         name="injuries",
         url_template=_RELEASES + "/injuries/injuries_{season}.csv",
-        key_columns=("season", "game_type", "week", "gsis_id"),
+        key_columns=("season", "game_type", "week", "team", "gsis_id"),  # trades
         required_columns=("season", "game_type", "team", "week", "gsis_id", "position",
                           "report_status", "date_modified"),
         row_bounds=(500, 20_000),

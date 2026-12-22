@@ -123,7 +123,7 @@ class CliCase(unittest.TestCase):
             code = main(argv, **kwargs)
         return code, out.getvalue(), err.getvalue()
 
-    def write_player_week(self, season: int, players: int = 200, weeks: int = 17,
+    def write_player_week(self, season: int, players: int = 800, weeks: int = 17,
                           extra: list[dict] | None = None) -> Path:
         path = raw_path(self.private, PLAYER_WEEK, season)
         write_csv(path, PLAYER_WEEK.required_columns,
@@ -215,12 +215,20 @@ class ValidateTest(CliCase):
         self.assertIn("schedules 2023: ok", out)
 
     def test_validate_reports_problems(self):
-        dup = player_week_rows(2023, 1, 1)
+        dup = [dict(player_week_rows(2023, 1, 1)[0], receiving_yards="999")]
         self.write_player_week(2023, extra=dup)
         code, out, _ = self.run_main(["validate", "--seasons", "2023",
                                       "--datasets", "player_week"])
         self.assertEqual(code, 1)
         self.assertIn("duplicate_key", out)
+
+    def test_validate_prints_dropped_counts(self):
+        blank = [dict(player_week_rows(2023, 1, 1)[0], player_id="")]
+        self.write_player_week(2023, extra=blank)
+        code, out, _ = self.run_main(["validate", "--seasons", "2023",
+                                      "--datasets", "player_week"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("player_week 2023: ok (13600 rows; dropped blank_id 1)", out)
 
     def test_validate_missing_file_fails(self):
         code, out, _ = self.run_main(["validate", "--seasons", "2023",

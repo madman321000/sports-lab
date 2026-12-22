@@ -18,9 +18,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 from research.nfl.sources import DATASETS, DEFAULT_MAX_BYTES  # noqa: E402
-from research.nfl.validate import (MAX_CSV_BYTES, MAX_DETAIL_CHARS, MAX_WEEK,  # noqa: E402
-                                   THIN_WEEK_FRACTION, Table, ValidationReport, load_csv,
-                                   validate)
+from research.nfl.validate import (MAX_CSV_BYTES, MAX_DETAIL_CHARS,  # noqa: E402
+                                   MAX_DROPPED_FRACTION, MAX_WEEK, THIN_WEEK_FRACTION, Table,
+                                   ValidationReport, load_csv, validate)
 
 # A small player_week dataset: the real columns, but bounds sized for the fixtures.
 WEEKLY = dataclasses.replace(DATASETS["player_week"], row_bounds=(4, 50))
@@ -234,7 +234,8 @@ class TestValidate(ValidateCase):
         self.assertEqual(report.rows, 6)
 
     def test_details_escape_control_characters(self):
-        rows = self.good_rows() + [weekly_row("P1\x1b[31m", 1)] * 2
+        rows = self.good_rows() + [weekly_row("P1\x1b[31m", 1, receiving_yards=n)
+                                   for n in (1, 2)]
         report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
         (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
         self.assertNotIn("\x1b", problem.detail)
@@ -245,13 +246,21 @@ class TestValidate(ValidateCase):
         (problem,) = [p for p in report.problems if p.kind == "season_mismatch"]
         self.assertEqual(problem.count, 1)
 
-    def test_missing_key_values_flagged(self):
-        rows = self.good_rows() + [weekly_row("", 1)]
+    def test_blank_season_or_week_in_a_key_still_flagged(self):
+        # Only blank identity columns (ids, team) are dropped; a blank season or week
+        # cannot be placed in a season or week, so it stays a problem.
+        rows = self.good_rows() + [weekly_row("P9", "")]
         report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
         self.assertIn("missing_value", self.kinds(report))
+        self.assertEqual(report.dropped, ())
+        rows = self.good_rows() + [weekly_row("P9", 1, season="")]
+        report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
+        self.assertIn("bad_value", self.kinds(report))
+        self.assertEqual(report.dropped, ())
 
     def test_all_problems_reported_together(self):
-        rows = (self.good_rows()[:2] + [weekly_row("P1", 1)] + [weekly_row("", 2)]
+        rows = (self.good_rows()[:2] + [weekly_row("P1", 1, receiving_yards=9)]
+                + [weekly_row("P2", "")]
                 + [weekly_row("P3", 30)] + [weekly_row("P4", 1, season=2022)])
         report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
         self.assertEqual(self.kinds(report) & {"duplicate_key", "missing_value", "week_range",
@@ -263,7 +272,8 @@ class TestValidate(ValidateCase):
         self.assertTrue(all(p.count >= 1 for p in report.problems))
 
     def test_details_are_capped(self):
-        rows = [weekly_row(f"P{i}-" + "x" * 80, 1) for i in range(30)] * 2
+        rows = [weekly_row(f"P{i}-" + "x" * 80, 1, receiving_yards=n)
+                for n in (1, 2) for i in range(30)]
         report = validate(load_csv(self.write(rows), WEEKLY), WEEKLY, 2024)
         (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
         self.assertEqual(problem.count, 30)
@@ -288,6 +298,99 @@ class TestValidate(ValidateCase):
         no_season = Table(dataset="player_week", columns=("player_id",), rows=())
         with self.assertRaises(ValueError):
             validate(no_season, WEEKLY, 2024)
+
+
+
+# Bounds wide enough for a fixture big enough that a few dropped rows stay under
+# MAX_DROPPED_FRACTION.
+WIDE = dataclasses.replace(WEEKLY, row_bounds=(4, 1_000))
+
+
+class TestDroppedRows(ValidateCase):
+    def big_rows(self, players: int = 100) -> list[dict]:
+        return [weekly_row(f"P{i}", w) for w in (1, 2, 3) for i in range(players)]
+
+    def test_blank_id_rows_dropped_and_counted(self):
+        rows = self.big_rows() + [weekly_row("", 2)]
+        table = load_csv(self.write(rows), WIDE)
+        self.assertEqual(len(table.rows), 300)
+        self.assertTrue(all(r["player_id"] for r in table.rows))
+        report = validate(table, WIDE, 2024)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.dropped, (("blank_id", 1),))
+        self.assertEqual(report.rows, 300)
+
+    def test_exact_duplicate_rows_dropped_and_counted(self):
+        rows = self.big_rows() + [weekly_row("P1", 2), weekly_row("P1", 2)]
+        table = load_csv(self.write(rows), WIDE)
+        self.assertEqual(len(table.rows), 300)
+        report = validate(table, WIDE, 2024)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.dropped, (("exact_duplicate", 2),))
+
+    def test_conflicting_duplicates_are_not_dropped(self):
+        rows = self.big_rows() + [weekly_row("P1", 2, receiving_yards=99)]
+        report = validate(load_csv(self.write(rows), WIDE), WIDE, 2024)
+        self.assertEqual(report.dropped, ())
+        self.assertIn("duplicate_key", self.kinds(report))
+
+    def test_too_many_dropped_rows_flagged(self):
+        blank = int(300 * MAX_DROPPED_FRACTION) + 1
+        rows = self.big_rows() + [weekly_row("", 1, receiving_yards=i) for i in range(blank)]
+        report = validate(load_csv(self.write(rows), WIDE), WIDE, 2024)
+        self.assertFalse(report.ok)
+        (problem,) = [p for p in report.problems if p.kind == "dropped_rows"]
+        self.assertEqual(problem.count, blank)
+        self.assertEqual(report.dropped, (("blank_id", blank),))
+
+    def test_dropped_rows_counted_per_season(self):
+        rows = [game_row(f"G{s}{i}", s, 1 + i % 2) for s in (2023, 2024) for i in range(200)]
+        rows.append(game_row("", 2023, 1))
+        rows.append(game_row("G20241", 2024, 2))  # an exact copy of a 2024 game
+        wide = dataclasses.replace(SCHEDULES, row_bounds=(2, 1_000))
+        table = load_csv(self.write(rows, "all.csv"), wide)
+        self.assertEqual(validate(table, wide, 2023).dropped, (("blank_id", 1),))
+        self.assertEqual(validate(table, wide, 2024).dropped, (("exact_duplicate", 1),))
+
+    def test_rows_without_a_season_are_never_dropped(self):
+        # A blank id or a repeated row is dropped only when its season parses, so a
+        # row that cannot be placed in a season is always flagged, never lost.
+        blank_both = self.big_rows() + [weekly_row("", 1, season="")]
+        report = validate(load_csv(self.write(blank_both), WIDE), WIDE, 2024)
+        self.assertIn("bad_value", self.kinds(report))
+        self.assertEqual(report.dropped, ())
+        empty = self.big_rows() + [{c: "" for c in WIDE.required_columns}] * 200
+        report = validate(load_csv(self.write(empty), WIDE), WIDE, 2024)
+        self.assertFalse(report.ok)
+        (problem,) = [p for p in report.problems if p.kind == "bad_value"]
+        self.assertEqual(problem.count, 200)
+        bad_dup = self.big_rows() + [weekly_row("P1", 1, season="x")] * 2
+        report = validate(load_csv(self.write(bad_dup), WIDE), WIDE, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "bad_value"]
+        self.assertEqual(problem.count, 2)
+
+    def test_dropped_rows_of_another_season_flagged_in_a_per_season_file(self):
+        other = [weekly_row("", 1, season=2022, receiving_yards=i) for i in range(200)]
+        report = validate(load_csv(self.write(self.big_rows() + other), WIDE), WIDE, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "season_mismatch"]
+        self.assertEqual(problem.count, 200)
+        self.assertEqual(report.dropped, ())
+        copies = self.big_rows() + [weekly_row("P1", 1, season=2022)] * 3
+        report = validate(load_csv(self.write(copies), WIDE), WIDE, 2024)
+        (problem,) = [p for p in report.problems if p.kind == "season_mismatch"]
+        self.assertEqual(problem.count, 3)
+
+    def test_blank_roster_id_dropped(self):
+        rows = []
+        for i in range(120):
+            row = {c: "x" for c in ROSTERS.required_columns}
+            row.update(season="2024", team="AAA", gsis_id=f"G{i}")
+            rows.append(row)
+        rows[-1] = dict(rows[-1], gsis_id="")
+        wide = dataclasses.replace(ROSTERS, row_bounds=(2, 1_000))
+        report = validate(load_csv(self.write(rows), wide), wide, 2024)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.dropped, (("blank_id", 1),))
 
 
 if __name__ == "__main__":
