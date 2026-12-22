@@ -2,6 +2,8 @@
 
 Tests for the repo. Fixtures here must be tiny and synthetic. Never real data.
 
+To run a single test module from the repo root, name it with its package path, for example `python3 -m unittest tests.test_guards -v`.
+
 - `test_check_protected.py`: the protected-paths check and its owner-only label.
 - `test_workflows.py`: the approval logic embedded in `approval.yml` (comment parsing, owner check, SHA prefix match, protected paths), plus workflow trigger, permission, job-name, and action-pin rules.
 - `test_claude_config.py`: pins the Claude Code workflow (`CLAUDE.md` imports `AGENTS.md`, `/next` steps and stop conditions, read-only `pr-reviewer`).
