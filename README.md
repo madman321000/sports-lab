@@ -29,7 +29,6 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 
 | Path | Purpose |
 |---|---|
-| `harness/` | Agent loop, tools, policy, budgets, tracing, ledger, eval framework. Built so far: `llm.py` (model interface and scripted fake model), `tools.py` (tool registry and built-in workspace tools), `policy.py` (path and command allowlists, approval modes), `budget.py` (step, token, cost, and wall-time limits), `trace.py` (redacted JSONL traces), `ledger.py` (SQLite run ledger), `loop.py` (agent session loop), `context.py` (session system prompt), `workspace.py` (private directory layout, run ids, session worktrees), `__main__.py` (`smoke` and `run` commands, and the owner's publish pipeline commands: `commit`, `eval`, `bundle`, `review`, `acknowledge`, `publish`), `suite.py` (the eval suite file), `evals.py` (eval tasks, deterministic graders, trials, reports), `eval_compare.py` (baseline comparison, the stored baseline, hidden graders), `sabotage.py` (reward-hacking checks on a diff), `test_runs.py` and `_test_recorder.py` (the runtime sabotage check: the suite run at base and head), `bundle.py` (the local review bundle), `review.py` (review records bound to a head, and their status), `publish.py` (the sanitized publish step: session commits, owner acknowledgements, counts-only PR text, push and PR) |
 | `backend/` | FastAPI: auth, projections, Sleeper |
 | `frontend/` | Next.js app |
 | `research/` | NFL data code and fixed eval code (protected) and `experiments/` (agent-editable). Built so far: `private.py` (the private directory layout and run ids), `nfl/sources.py` (the nflverse dataset registry and fetcher), `nfl/validate.py` (strict CSV loading and validation, dropping blank-id and exact-duplicate rows), `eval/walkforward.py` (walk-forward splits, the History view, the locked holdout, the error table; protected), `eval/baselines.py` (the season-to-date and last-N mean baselines; protected), `__main__.py` (`python3 -m research ingest`, `validate`, and `baselines`) |
@@ -67,8 +66,6 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 - Install dependencies: TODO
 - Run the backend: TODO
 - Run the frontend: TODO
-- Harness smoke test: `python3 -m harness smoke` (toy project with a failing test; the session runs the tests and summarizes them, exit 0 when the failure is reported).
-- Harness session with the scripted fake model: `python3 -m harness run --task TEXT --fake-script FILE` (needs `SPORTS_LAB_PRIVATE_DIR`; runs in a new worktree on `agent/<run-id>`; `--help` lists budget options). No real model client yet.
 - Run evals: TODO
 
 ## Safeguards
@@ -76,7 +73,7 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 - A default-deny `.gitignore` covers data, models, artifacts, runs, traces, database files, `.env*`, model cards, training logs, methods notes, `notes/`, and build output.
 - **pre-commit** runs `scripts/guard.py --staged`. It blocks paths, extensions, and filenames on the deny list, and files over 1 MB (set `SPORTS_LAB_GUARD_MAX_BYTES` to change the limit). It then scans for secrets with gitleaks if installed, or a basic regex scan otherwise.
 - **pre-push** re-runs the guard over the full content of every outgoing commit.
-- **CI** (`.github/workflows/ci.yml`) runs `tests` and `guards` on every PR and push to `main`: the guard over every new commit with a pinned, checksum-verified gitleaks, a full-tree blocked-pattern check, the README drift check, and a protected-paths check. A PR touching protected paths (`.github/`, `.githooks/`, `.claude/`, guard and check scripts, `.gitignore`, `AGENTS.md`, `CLAUDE.md`, the evaluation module `research/eval/` with its fixtures and tests, and the M0b gate modules in `harness/`; the full list is `PROTECTED` in `scripts/check_protected.py`) needs the owner-only label `protected-change-approved`.
+- **CI** (`.github/workflows/ci.yml`) runs `tests` and `guards` on every PR and push to `main`: the guard over every new commit with a pinned, checksum-verified gitleaks, a full-tree blocked-pattern check, the README drift check, and a protected-paths check. A PR touching protected paths (`.github/`, `.githooks/`, `.claude/`, guard and check scripts, `.gitignore`, `AGENTS.md`, `CLAUDE.md`, the evaluation module `research/eval/` with its fixtures and tests; the full list is `PROTECTED` in `scripts/check_protected.py`) needs the owner-only label `protected-change-approved`.
 - If something sensitive is ever committed, deleting the file does not remove it from history. See PLAN.md, "Safeguards".
 
 ## Agent workflow and review gate
@@ -125,4 +122,4 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | M6. Games, then props | Not started |
 | M7. NBA | Not started |
 | M8. Deploy | Not started |
-| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); modules built: `private` |
+| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); modules built: `private`, `delete` |

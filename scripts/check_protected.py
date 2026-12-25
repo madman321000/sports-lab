@@ -32,15 +32,6 @@ PROTECTED = (
     "tests/test_research_leakage.py",
     "tests/test_research_walkforward.py",
     "tests/test_research_baselines.py",
-    # M0b gate modules, so agents cannot weaken their own gates.
-    "harness/evals.py",
-    "harness/eval_compare.py",
-    "harness/sabotage.py",
-    "harness/test_runs.py",
-    "harness/_test_recorder.py",
-    "harness/bundle.py",
-    "harness/review.py",
-    "harness/publish.py",
 )
 
 
