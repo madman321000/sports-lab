@@ -12,4 +12,4 @@
 
 Data, models, and results live in `$SPORTS_LAB_PRIVATE_DIR`, never here.
 
-Status: M1 in progress (`sources`, `validate`, `eval-core`, `baselines`, `cli`, `protect`, `real-data` built). The M2 spec is drafted (`docs/specs/m2-first-model.md`, status: draft) and waits for the owner's approval. See PLAN.md.
+Status: M1 in progress (`sources`, `validate`, `eval-core`, `baselines`, `cli`, `protect`, `real-data` built). The M2 spec is approved (`docs/specs/m2-first-model.md`, 2026-12-24); no M2 modules are built. See PLAN.md.
