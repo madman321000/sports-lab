@@ -92,19 +92,13 @@ Private material lives outside the repo, at the path in the environment variable
 
     data/                     raw and derived data
     models/<model_id>/        artifacts and model cards
-    traces/                   run traces
-    ledger.db                 run ledger
-    evals/<run-id>.json       eval reports
-    evals/baseline.json       the eval baseline (updated only by the owner)
     evals/baselines/<run-id>.csv  baseline error tables by position and stat (M1)
-    graders/<task-id>.json    hidden grader specs (never readable by agents)
-    reviews/<run-id>/         local review bundles (check output, diff, findings)
-    reviews/<run-id>/review-<n>.json  review records, one per round
-    reviews/<run-id>/acknowledged.json  sabotage findings the owner acknowledged for a head
     notes/
       TRAINING_LOG.md
       METHODS.md
       analysis/<run-id>.md
+
+The owner's external agent harness keeps its own traces, ledger, and reviews in its own state directory, outside this repo.
 
 Never copy anything from this directory into the repo. Back it up separately, encrypted.
 

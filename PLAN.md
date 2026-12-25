@@ -2,13 +2,13 @@
 
 Working name. Status: v1, ready to start M0a.
 
-A personal sports prediction platform (fantasy projections, game predictions, over/unders) with an authenticated frontend, Sleeper league integration, and an agentic research harness that runs and evaluates modeling experiments.
+A personal sports prediction platform (fantasy projections, game predictions, over/unders) with an authenticated frontend, Sleeper league integration, and agent-driven research: the owner's external agent harness, which lives outside this repo, runs and evaluates modeling experiments.
 
 ## Principles
 
-1. The agent proposes, the harness verifies, and the owner approves.
+1. The agent proposes, the checks and an independent review verify, and the owner approves.
 2. The code is public. Private material (data, trained models, ledger, traces, model notes, findings) lives outside the repo and is never pushed.
-3. Build the project-agnostic harness first. Add capabilities only when a milestone needs them.
+3. Build the project-agnostic harness first. Add capabilities only when a milestone needs them. (Historical: M0a and M0b built an in-repo harness, later removed in RH; agent work now runs through the owner's external agent harness.)
 4. Classical ML makes the predictions. The LLM plans experiments, writes code on branches, writes commentary, and explains lineup suggestions.
 5. Every milestone ends with explicit exit criteria and an updated README.
 6. Every PR is reviewed by a separate, independent reviewer agent, and its findings are fixed and re-checked, before the owner is asked to approve.
@@ -49,7 +49,7 @@ Back this directory up separately and encrypted. It is not in git, so a disk fai
 
 **Model cards** are generated programmatically for every trained model: id, target, data window, features, training method and hyperparameters, walk-forward metrics with confidence intervals versus baselines, and a weights section (coefficients for linear models; gain importance plus SHAP summaries for tree models; summary statistics for neural nets).
 
-**Integrity rule:** the harness generates facts (numbers, configs, importances) from the ledger and the artifact. The agent writes only commentary, in `analysis/`. The agent reads `METHODS.md` at session start so it does not repeat failed methods.
+**Integrity rule:** the harness (the owner's external agent harness) generates facts (numbers, configs, importances) from the ledger and the artifact. The agent writes only commentary, in `analysis/`. The agent reads `METHODS.md` at session start so it does not repeat failed methods.
 
 ## Safeguards
 
@@ -88,8 +88,8 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 
 **Agent identity (no separate identity for now):**
 - There is no machine account or agent token. The owner's own GitHub account is used.
-- Agents never receive the owner's credentials. The harness runs agents with no network and no access to the gh config or the keychain. If an agent could use the owner's credentials, it could post the approve comment.
-- The owner runs the publish step in their own terminal: local scans, push the branch, open the PR.
+- Agents never receive the owner's credentials. The owner's external agent harness runs agents with no network and no access to the gh config or the keychain. If an agent could use the owner's credentials, it could post the approve comment.
+- Pushes happen only through `/next` step 7 in the owner's Claude Code session, or through the owner's external agent harness after that run's checks and independent review pass (AGENTS.md rule 1).
 - Only the owner posts `/approve`.
 - Later option: a GitHub App identity scoped to this one repo (contents and pull-request write only, no admin, no workflows permission), with the token held by the publish step and redacted from traces.
 
@@ -110,7 +110,7 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 - Protected paths the agent cannot write: eval code and fixtures, the evaluation module, the holdout, git hooks, `.gitignore`, CI config, guard configuration, and agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`).
 - Reward-hacking checks on every diff: deleted tests, skip or xfail markers, loosened assertions, changed thresholds.
 - Hidden graders that run only at the merge gate.
-- Independent review on every PR: a separate reviewer agent with fresh context and read-only tools reviews the diff and runs the checks before the owner is asked to approve. The author fixes blocker and major findings and re-runs the review, up to 3 rounds. Unresolved findings are listed for the owner. The PR text records only review rounds and finding counts. For Claude Code work this is the `pr-reviewer` subagent, run by `/next`. For harness runs, the harness's publish step must run it.
+- Independent review on every PR: a separate reviewer agent with fresh context and read-only tools reviews the diff and runs the checks before the owner is asked to approve. The author fixes blocker and major findings and re-runs the review, up to 3 rounds. Unresolved findings are listed for the owner. The PR text records only review rounds and finding counts. For Claude Code work this is the `pr-reviewer` subagent, run by `/next`. For runs of the owner's external agent harness, that harness runs it before it pushes.
 - Trust ladder: every PR needs your approval at first. Auto-merge for low-risk categories (docs or tests only) is a later, explicit setting.
 
 ## Milestones and exit criteria
@@ -150,6 +150,8 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 - The final holdout season is untouched until the last confirmation run.
 
 ## First steps, in order
+
+Historical: these steps built M0a and M0b. The in-repo harness from step 5 was later removed (RH).
 
 1. Create the GitHub repo (now public; no separate agent identity for now).
 2. Create the private directory and set `SPORTS_LAB_PRIVATE_DIR`.
