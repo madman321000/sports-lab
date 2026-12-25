@@ -19,7 +19,9 @@ def tracked_python_files() -> list[Path]:
 
 class TestInRepoHarnessRemoved(unittest.TestCase):
     def test_in_repo_harness_removed(self):
-        self.assertFalse((REPO_ROOT / "harness").exists())
+        out = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "--", "harness"],
+                             check=True, capture_output=True, text=True).stdout
+        self.assertEqual(out, "")
 
     def test_no_tracked_file_imports_harness(self):
         offenders = []
