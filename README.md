@@ -1,6 +1,6 @@
 # Sports Lab
 
-A personal sports prediction platform: weekly fantasy projections, game predictions, and over/unders, with an authenticated web frontend, Sleeper league integration, and an agentic research harness that runs and evaluates modeling experiments.
+A personal sports prediction platform: weekly fantasy projections, game predictions, and over/unders, with an authenticated web frontend, Sleeper league integration, and agent-driven research: the owner's external agent harness, which lives outside this repo, runs and evaluates modeling experiments.
 
 This README describes **structure only**. It never contains model metrics, feature importances, or findings. Those stay in the private directory.
 
@@ -20,7 +20,7 @@ Everything committed, every commit message, and every PR, issue, and comment is 
 ## Architecture overview
 
 - **Predictions** come from classical ML (Polars, DuckDB, LightGBM, scikit-learn).
-- **The research harness** is an LLM agent loop that plans experiments, writes code on branches, and writes commentary. Every result is verified by the harness, and the owner approves every merge.
+- **The research harness** is the owner's external agent harness, outside this repo. Its agents plan experiments, write code on branches, and write commentary. Every result is verified by checks and an independent review, and the owner approves every merge.
 - **The backend** is FastAPI with its own auth, a projections API, and the Sleeper integration. App state lives in Postgres.
 - **The frontend** is Next.js with TypeScript, served behind a proxy so the browser talks to one origin.
 - **Local dev** runs on Docker Compose.
@@ -78,8 +78,8 @@ python3 scripts/guard.py --range A..B      # every file in every commit of a ran
 
 ## Agent workflow and review gate
 
-1. The agent works only on its own branch, never on `main`: `agent/<run-id>` for harness runs, `claude/<milestone>-<module>` for Claude Code `/next` runs.
-2. The harness runs tests, evals, and guards. A publish step run in the owner's terminal pushes the branch (through the pre-push hook) and opens a PR. That is the harness publish step for harness runs, or `/next` in the owner's Claude Code session.
+1. The agent works only on its own branch, never on `main`: `agent/<run-id>` for runs of the owner's external agent harness, `claude/<milestone>-<module>` for Claude Code `/next` runs.
+2. Tests, evals, and guards run before any push. The branch is pushed (through the pre-push hook) and a PR opened by `/next` in the owner's Claude Code session, or by the owner's external agent harness after its checks and independent review pass.
 3. Before the owner is asked to approve, a separate reviewer agent (`pr-reviewer`) reviews the PR independently. Findings are fixed and the checks re-run.
 4. PR text contains a diff summary, review rounds, and pass/fail counts only.
 5. A merge needs the passing `tests` and `guards` checks plus an `/approve <short-sha>` comment from the owner on the current head. Any new push invalidates the approval.
@@ -112,14 +112,14 @@ Never copy anything from this directory into the repo. Back it up separately, en
 
 | Milestone | Status |
 |---|---|
-| M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`) |
-| M0b. Evals and verification gates | Done: modules built, exit criteria verified, tagged `v0.1.0` (`docs/specs/m0b-evals-and-gates.md`) |
+| M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`); the in-repo harness was later removed (RH) |
+| M0b. Evals and verification gates | Done: modules built, exit criteria verified, tagged `v0.1.0` (`docs/specs/m0b-evals-and-gates.md`); the in-repo harness was later removed (RH) |
 | M1. NFL data and evaluation | In progress: spec approved (`docs/specs/m1-nfl-data-and-eval.md`); modules built: `sources`, `validate`, `eval-core`, `baselines`, `cli`, `protect`, `real-data` |
 | M2. First model and projections API | Spec approved (`docs/specs/m2-first-model.md`, 2026-12-24); no modules built |
 | M3. Auth and frontend | Not started |
 | M4. Sleeper | Not started |
-| M5. Research agent | Not started |
+| M5. Research agent | Not started; to be re-planned around the owner's external agent harness (RH) |
 | M6. Games, then props | Not started |
 | M7. NBA | Not started |
 | M8. Deploy | Not started |
-| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); modules built: `private`, `delete` |
+| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); all modules built: `private`, `delete`, `docs`; waiting for the owner's real-data check |

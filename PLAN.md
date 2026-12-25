@@ -24,7 +24,6 @@ A personal sports prediction platform (fantasy projections, game predictions, ov
 
 ## Repo layout
 
-    harness/     agent loop, tools, policy, budget, trace, ledger, eval framework
     backend/     FastAPI: auth, projections, Sleeper
     frontend/    Next.js
     research/    fixed eval code (protected) + experiments/ (agent-editable)
@@ -117,10 +116,10 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 ## Milestones and exit criteria
 
 **M0a. Harness shell and repo setup.** Loop, tool interface and registry, policy (path and command allowlists, approval modes), budgets (steps, tokens, cost, wall time), JSONL tracing, SQLite ledger, a fake-model test double, worktree-per-session, the protected-paths manifest, READMEs with a drift check, the private directory layout, the public GitHub repo, the CI skeleton, and branch protection including the `approval` check.
-*Exit:* fake-model acceptance tests pass in CI, the smoke test passes (toy repo with a failing test: run tests and summarize), a direct push to `main` is rejected, and a PR cannot merge without checks and your approve comment.
+*Exit:* fake-model acceptance tests pass in CI, the smoke test passes (toy repo with a failing test: run tests and summarize), a direct push to `main` is rejected, and a PR cannot merge without checks and your approve comment. *Superseded (RH, 2026-12-24):* the in-repo `harness/` was removed; agent work runs through the owner's external agent harness (`docs/specs/rh-remove-in-repo-harness.md`).
 
 **M0b. Evals and verification gates.** Eval framework (tasks, deterministic graders, multiple trials, baseline comparison, hidden graders), reward-hacking checks, the independent review step in the publish pipeline, the local review bundle, the sanitized publish step, and the local guards.
-*Exit:* guard tests pass (blocked artifact, blocked model-note file, blocked protected-path edit, agent cannot push directly), a sabotaged diff is flagged, the publish step refuses to open a PR without a completed independent review, and an agent PR opens, passes checks, and merges only after your approve comment. Tag `v0.1.0`.
+*Exit:* guard tests pass (blocked artifact, blocked model-note file, blocked protected-path edit, agent cannot push directly), a sabotaged diff is flagged, the publish step refuses to open a PR without a completed independent review, and an agent PR opens, passes checks, and merges only after your approve comment. Tag `v0.1.0`. *Superseded (RH, 2026-12-24):* the in-repo `harness/` was removed; agent work runs through the owner's external agent harness (`docs/specs/rh-remove-in-repo-harness.md`).
 
 **M1. NFL data and evaluation.** Ingest nflverse schedules (including game lines), weekly stats, rosters, injuries, and snap data into the private directory, with validation (no duplicate player-week keys, sane row counts). Build the walk-forward evaluation module, baselines (season-to-date average, last-N average), and a locked holdout season, all as protected paths.
 *Exit:* one command reproduces a baseline error table by position and stat, and a leakage test proves week-W features use only pre-W data.
@@ -134,7 +133,7 @@ GitHub does not let an author approve their own PR, so the formal required-revie
 **M4. Sleeper.** Link by username, import leagues, rosters, and scoring settings, recompute projections per league, and add a deterministic start/sit and waiver optimizer with LLM explanations. Read-only.
 *Exit:* one of your real leagues gets explained suggestions under at least two scoring formats.
 
-**M5. Research agent.** Admin-only CLI. The agent picks from registered feature, model, and window menus and writes experiment code in `experiments/` on branches. The harness appends facts to `TRAINING_LOG.md` and `METHODS.md`. Only you promote a model.
+**M5. Research agent.** Admin-only CLI. The agent picks from registered feature, model, and window menus and writes experiment code in `experiments/` on branches. The harness appends facts to `TRAINING_LOG.md` and `METHODS.md`. Only you promote a model. *To be re-planned (RH):* this milestone assumed the in-repo harness; it will be re-planned around the owner's external agent harness.
 *Exit:* a screening sweep on 1-2 seasons finishes within budget, produces a report with confidence intervals, and every code change arrives as a reviewed PR.
 
 **M6. Games, then props.** Win probability and spread/total models benchmarked against market lines (log loss, Brier score, calibration). Props compared to baselines first. Decide whether paid historical prop data is worth buying.
