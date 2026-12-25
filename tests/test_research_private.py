@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from research.private import (
     PRIVATE_LAYOUT,
@@ -114,6 +115,14 @@ class TestOutsideGitRepo(TmpCase):
         os.symlink(target, link)
         with self.assertRaises(ValueError):
             ensure_outside_git_repo(link)
+
+    def test_this_repo_refused_even_without_a_git_entry(self):
+        fake_repo = self.tmp / "fake-repo"
+        fake_repo.mkdir()
+        with mock.patch("research.private._REPO_ROOT", fake_repo):
+            for path in (fake_repo, fake_repo / "private"):
+                with self.assertRaisesRegex(ValueError, "inside this repository", msg=path):
+                    ensure_outside_git_repo(path)
 
     def test_paths_in_this_repo_and_other_git_trees_refused(self):
         repo = self.make_repo()
