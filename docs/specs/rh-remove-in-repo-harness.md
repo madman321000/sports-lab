@@ -68,7 +68,7 @@ The removed code stays reachable in history (for example at tag `v0.1.0`).
   `test_harness_only_folders_not_created`, and `test_research_does_not_import_harness`
   (no module under `research/` imports `harness`; it fails before the imports move).
 - Module 2: `test_no_tracked_file_imports_harness` (no tracked Python file imports
-  `harness`) and `test_in_repo_harness_removed` (`harness/` does not exist). Both fail
+  `harness`) and `test_in_repo_harness_removed` (git tracks nothing under `harness/`). Both fail
   before the deletion.
 - Module 3: the existing `tests/test_workflows.py`, `tests/test_check_protected.py`,
   and `scripts/check_readme.py` checks pass; no new test, because the module changes
