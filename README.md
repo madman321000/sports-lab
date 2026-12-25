@@ -108,7 +108,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 |---|---|
 | M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`); the in-repo harness was later removed (RH) |
 | M0b. Evals and verification gates | Done: modules built, exit criteria verified, tagged `v0.1.0` (`docs/specs/m0b-evals-and-gates.md`); the in-repo harness was later removed (RH) |
-| M1. NFL data and evaluation | In progress: spec approved (`docs/specs/m1-nfl-data-and-eval.md`); modules built: `sources`, `validate`, `eval-core`, `baselines`, `cli`, `protect`, `real-data` |
+| M1. NFL data and evaluation | Done: modules built, exit criteria verified on real data, tagged `v0.2.0` (`docs/specs/m1-nfl-data-and-eval.md`) |
 | M2. First model and projections API | Spec approved (`docs/specs/m2-first-model.md`, 2026-12-24); no modules built |
 | M3. Auth and frontend | Not started |
 | M4. Sleeper | Not started |
@@ -116,4 +116,4 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | M6. Games, then props | Not started |
 | M7. NBA | Not started |
 | M8. Deploy | Not started |
-| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); all modules built: `private`, `delete`, `docs`; waiting for the owner's real-data check |
+| RH. Remove the in-repo harness | Done: modules built: `private`, `delete`, `docs`; exit criteria verified (`docs/specs/rh-remove-in-repo-harness.md`) |
