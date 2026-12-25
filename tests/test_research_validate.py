@@ -393,5 +393,98 @@ class TestDroppedRows(ValidateCase):
         self.assertEqual(report.dropped, (("blank_id", 1),))
 
 
+INJURIES = dataclasses.replace(DATASETS["injuries"], row_bounds=(1, 1_000))
+
+
+def injury_row(player: str, modified: str, week: int = 1, **overrides) -> dict:
+    row = {c: "x" for c in INJURIES.required_columns}
+    row.update(season="2024", game_type="REG", week=str(week), team="AAA", gsis_id=player,
+               date_modified=modified)
+    row.update(overrides)
+    return row
+
+
+class TestSuperseded(ValidateCase):
+    def base(self) -> list[dict]:
+        return [injury_row(f"G{i}", "2024-09-05T10:00:00Z", week=1 + i % 3)
+                for i in range(300)]
+
+    def check(self, extra: list[dict], dataset=INJURIES):
+        return validate(load_csv(self.write(self.base() + extra), dataset), dataset, 2024)
+
+    def test_latest_row_kept_and_earlier_dropped(self):
+        extra = [injury_row("G0", "2024-09-06T10:00:00Z", report_status="Out")]
+        table = load_csv(self.write(self.base() + extra), INJURIES)
+        report = validate(table, INJURIES, 2024)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.dropped, (("superseded", 1),))
+        (kept,) = [r for r in table.rows if r["gsis_id"] == "G0"]
+        self.assertEqual(kept["date_modified"], "2024-09-06T10:00:00Z")
+
+    def test_earlier_row_listed_after_the_later_one_is_still_dropped(self):
+        later = injury_row("G0", "2024-09-07T10:00:00Z")
+        earlier = injury_row("G0", "2024-09-06T10:00:00Z")
+        report = self.check([later, earlier])
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.dropped, (("superseded", 2),))
+
+    def test_blank_or_unparseable_date_drops_nothing(self):
+        for value in ("", "not a date"):
+            report = self.check([injury_row("G0", value)])
+            self.assertEqual(report.dropped, ())
+            self.assertIn("duplicate_key", self.kinds(report))
+
+    def test_one_bad_date_protects_the_whole_group(self):
+        extra = [injury_row("G0", "2024-09-06T10:00:00Z"), injury_row("G0", "")]
+        report = self.check(extra)
+        self.assertEqual(report.dropped, ())
+        (problem,) = [p for p in report.problems if p.kind == "duplicate_key"]
+        self.assertEqual(problem.count, 2)
+
+    def test_tied_latest_date_drops_nothing(self):
+        extra = [injury_row("G0", "2024-09-06T10:00:00Z", report_status="Out"),
+                 injury_row("G0", "2024-09-06T10:00:00Z", report_status="Doubtful")]
+        report = self.check(extra)
+        self.assertEqual(report.dropped, ())
+        self.assertIn("duplicate_key", self.kinds(report))
+
+    def test_non_integer_season_never_dropped(self):
+        extra = [injury_row("G0", "2024-09-05T10:00:00Z", season="x"),
+                 injury_row("G0", "2024-09-06T10:00:00Z", season="x", report_status="Out")]
+        table = load_csv(self.write(self.base() + extra), INJURIES)
+        report = validate(table, INJURIES, 2024)
+        self.assertEqual(table.dropped, ())
+        self.assertEqual(len([r for r in table.rows if r["season"] == "x"]), 2)
+        self.assertIn("bad_value", self.kinds(report))
+
+    def test_tied_earlier_dates_with_unique_latest_drops_both_earlier(self):
+        extra = [injury_row("G0", "2024-09-06T10:00:00Z", report_status="Doubtful"),
+                 injury_row("G0", "2024-09-07T10:00:00Z", report_status="Out")]
+        report = self.check(extra)
+        self.assertTrue(report.ok, report.problems)
+        self.assertEqual(report.dropped, (("superseded", 2),))
+
+    def test_player_week_duplicates_are_not_superseded(self):
+        rows = [weekly_row(f"P{i}", w) | {"date_modified": "2024-09-05T10:00:00Z"}
+                for w in (1, 2, 3) for i in range(100)]
+        rows.append(weekly_row("P1", 2, receiving_yards=99)
+                    | {"date_modified": "2024-09-06T10:00:00Z"})
+        columns = list(WEEKLY.required_columns) + ["date_modified"]
+        path = self.write(rows, columns=columns)
+        report = validate(load_csv(path, WIDE), WIDE, 2024)
+        self.assertEqual(report.dropped, ())
+        self.assertIn("duplicate_key", self.kinds(report))
+
+    def test_superseded_rows_count_toward_dropped_rows(self):
+        count = int(300 * MAX_DROPPED_FRACTION) + 1
+        extra = [injury_row(f"G{i}", "2024-09-06T10:00:00Z", week=1 + i % 3)
+                 for i in range(count)]
+        report = self.check(extra)
+        self.assertEqual(report.dropped, (("superseded", count),))
+        (problem,) = [p for p in report.problems if p.kind == "dropped_rows"]
+        self.assertEqual(problem.count, count)
+        self.assertEqual(self.kinds(report), {"dropped_rows"})
+
+
 if __name__ == "__main__":
     unittest.main()

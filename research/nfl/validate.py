@@ -11,7 +11,7 @@ what catch that.) All values stay strings
 (`Table`); typing happens where they are used.
 
 Upstream files carry a few rows that are not player or game records, so `load_csv`
-drops two kinds of row and records each one in `Table.dropped` with its season. Only
+drops three kinds of row and records each one in `Table.dropped` with its season. Only
 a row whose season is a plain integer is dropped; any other row is kept, so
 `validate` flags it and nothing is lost uncounted:
 
@@ -20,6 +20,11 @@ a row whose season is a plain integer is dropped; any other row is kept, so
   A blank season or week is never dropped; it stays a problem below.
 - `exact_duplicate`: every value repeats an earlier row. Rows that share a key but
   differ anywhere are kept and flagged as `duplicate_key`.
+- `superseded` (`injuries` only): a report updated during the week appears more than
+  once under the same key. When every row of such a group has a parseable
+  `date_modified` and the latest is unique, that row is kept and the others are
+  dropped. A blank or unparseable `date_modified`, or a tie for the latest, drops
+  nothing from the group, so `duplicate_key` still reports it.
 
 `validate(table, dataset, season)` returns a `ValidationReport` that collects every
 problem, one `Problem(kind, count, detail)` per kind, sorted by kind, and the
@@ -68,6 +73,7 @@ import stat
 import statistics
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -79,7 +85,9 @@ MAX_EXAMPLES = 5
 MAX_DETAIL_CHARS = 300
 THIN_WEEK_FRACTION = 0.5  # a regular-season week below this share of the median week
 MAX_DROPPED_FRACTION = 0.01  # dropped rows above this share of a season's kept rows fail
-DROP_KINDS = ("blank_id", "exact_duplicate")
+DROP_KINDS = ("blank_id", "exact_duplicate", "superseded")
+UPDATED_DATASETS = frozenset({"injuries"})  # reports re-issued during the week
+UPDATE_COLUMN = "date_modified"
 # Key columns that place a row in a season or week; blank ones are problems, not drops.
 _PLACEMENT_COLUMNS = frozenset({"season", "week", "season_type", "game_type"})
 REGULAR = "REG"
@@ -179,8 +187,46 @@ def load_csv(path: str | Path, dataset: Dataset, *, max_bytes: int = MAX_CSV_BYT
             rows.append(row)
     except csv.Error as exc:
         raise ValueError(f"{path}: bad CSV: {exc}") from None
+    if dataset.name in UPDATED_DATASETS:
+        rows, superseded = _drop_superseded(rows, dataset)
+        dropped.extend(superseded)
     return Table(dataset=dataset.name, columns=columns, rows=tuple(rows),
                  dropped=tuple(dropped))
+
+
+def _parse_time(value: str) -> datetime | None:
+    """A timestamp as an aware datetime (naive means UTC), or None (never raises)."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _drop_superseded(rows: list[dict[str, str]],
+                     dataset: Dataset) -> tuple[list[dict[str, str]], list[tuple[str, str]]]:
+    """Drop every row but the latest of each key group whose times all parse and whose latest time is unique."""
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for index, row in enumerate(rows):
+        if _int(row["season"]) is None:
+            continue
+        key = _key(row, dataset.key_columns)
+        if all(key):
+            groups.setdefault(key, []).append(index)
+    superseded: set[int] = set()
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        times = [_parse_time(rows[i][UPDATE_COLUMN]) for i in indexes]
+        if any(t is None for t in times) or times.count(max(times)) > 1:
+            continue
+        latest = max(range(len(indexes)), key=times.__getitem__)
+        superseded.update(i for n, i in enumerate(indexes) if n != latest)
+    kept = [row for i, row in enumerate(rows) if i not in superseded]
+    return kept, [("superseded", rows[i]["season"]) for i in sorted(superseded)]
 
 
 def _int(value: str) -> int | None:
