@@ -46,13 +46,13 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from harness.workspace import RUN_ID_RE, ensure_private_layout, new_run_id
 from research.eval.baselines import last_n_mean, season_to_date_mean
 from research.eval.walkforward import (HOLDOUT_SEASON, HoldoutError, evaluate,
                                        save_error_table)
 from research.nfl.sources import (DATASETS, MAX_SEASON, MIN_SEASON, FetchError,
                                   default_opener, fetch, raw_path)
 from research.nfl.validate import Table, load_csv, validate
+from research.private import RUN_ID_RE, ensure_private_layout, new_run_id
 
 PRIVATE_ENV = "SPORTS_LAB_PRIVATE_DIR"
 DEFAULT_POSITIONS = ("QB", "RB", "WR", "TE")

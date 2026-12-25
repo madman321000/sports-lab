@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from harness.workspace import ensure_private_layout
+from research.private import ensure_private_layout
 
 ALLOWED_HOSTS = frozenset({
     "github.com",

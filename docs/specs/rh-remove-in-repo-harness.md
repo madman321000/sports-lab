@@ -27,7 +27,8 @@ The removed code stays reachable in history (for example at tag `v0.1.0`).
      harness-only folders `traces`, `graders`, and `reviews` are no longer created;
      existing ones are left alone.
    - `RUN_ID_RE` and `new_run_id() -> str`: same pattern and format as in
-     `harness.workspace`.
+     `harness.workspace`, except that the pattern ends with `\Z` instead of `$`, so a
+     run id with a trailing newline is refused (`$` also matches before one).
    - `research/__main__.py`, `research/nfl/sources.py`, and the protected
      `research/eval/walkforward.py` import from `research.private` instead of
      `harness.*`. No other change to `walkforward.py`.
