@@ -109,7 +109,7 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | M0a. Harness shell and repo setup | Done: harness shell modules built and exit criteria verified (`docs/specs/m0a-harness-shell.md`); the in-repo harness was later removed (RH) |
 | M0b. Evals and verification gates | Done: modules built, exit criteria verified, tagged `v0.1.0` (`docs/specs/m0b-evals-and-gates.md`); the in-repo harness was later removed (RH) |
 | M1. NFL data and evaluation | Done: modules built, exit criteria verified on real data, tagged `v0.2.0` (`docs/specs/m1-nfl-data-and-eval.md`) |
-| M2. First model and projections API | Spec approved (`docs/specs/m2-first-model.md`, 2026-12-24); no modules built |
+| M2. First model and projections API | Spec approved (`docs/specs/m2-first-model.md`, 2026-12-24); modules built: `logbook`, `snaps-merge`; the rest are not built yet |
 | M3. Auth and frontend | Not started |
 | M4. Sleeper | Not started |
 | M5. Research agent | Not started; to be re-planned around the owner's external agent harness (RH) |
