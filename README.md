@@ -124,5 +124,5 @@ Never copy anything from this directory into the repo. Back it up separately, en
 | M5. Research agent | Not started |
 | M6. Games, then props | Not started |
 | M7. NBA | Not started |
-| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); modules built: `private` |
 | M8. Deploy | Not started |
+| RH. Remove the in-repo harness | In progress: spec approved (`docs/specs/rh-remove-in-repo-harness.md`); modules built: `private` |
