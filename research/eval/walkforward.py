@@ -52,8 +52,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from harness.workspace import RUN_ID_RE, ensure_private_layout
 from research.nfl.validate import Table
+from research.private import RUN_ID_RE, ensure_private_layout
 
 HOLDOUT_SEASON = 2025  # locked: the last complete season (M1 spec, open question 3)
 MIN_SEASON, MAX_SEASON = 1999, 2100
