@@ -23,10 +23,8 @@ Stop, say exactly what is needed and why, and wait, when the work would:
   `AGENTS.md` (except adding Commands entries, see step 5), `.gitignore`, `scripts/guard.py`, `scripts/check_readme.py`,
   `scripts/check_protected.py`, the eval code, fixtures, and tests (`research/eval/`,
   `tests/fixtures/nfl/`, `tests/test_research_leakage.py`,
-  `tests/test_research_walkforward.py`, `tests/test_research_baselines.py`), the M0b
-  gate modules (`harness/evals.py`, `harness/eval_compare.py`, `harness/sabotage.py`,
-  `harness/test_runs.py`, `harness/_test_recorder.py`, `harness/bundle.py`,
-  `harness/review.py`, `harness/publish.py`), or the holdout.
+  `tests/test_research_walkforward.py`, `tests/test_research_baselines.py`), or the
+  holdout.
   Only the owner may add the `protected-change-approved` label;
 - touch eval or holdout code, or read the holdout season;
 - put private data, models, traces, notes, metrics, or findings into git or onto
@@ -100,7 +98,7 @@ tags.
 ## Step 4: Spec (only if none is approved for this milestone)
 
 If `docs/specs/<milestone>-<slug>.md` exists with `Status: approved`, skip to step 5.
-Otherwise write it, for example `docs/specs/m0a-harness-shell.md`, with these sections:
+Otherwise write it, for example `docs/specs/m1-nfl-data-and-eval.md`, with these sections:
 
 1. Goal: one paragraph, from PLAN.md.
 2. Modules and interfaces: each module, its public functions and types, in build order.
