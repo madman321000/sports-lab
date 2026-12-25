@@ -11,8 +11,8 @@ reads or writes only there. `--seasons` is one season (`2023`) or an inclusive r
   1 when a download failed, 2 on a usage or setup error.
 - `validate --seasons A-B [--datasets ...]` loads each raw file with
   `validate.load_csv` and checks each season with `validate.validate`, printing one
-  line per dataset and season, with the rows `load_csv` dropped (blank ids and exact
-  duplicates) and every problem kind, count, and detail. Exit 0 when
+  line per dataset and season, with the rows `load_csv` dropped (blank ids, exact
+  duplicates, and superseded injury reports) and every problem kind, count, and detail. Exit 0 when
   all are ok, 1 when any has problems or is missing or unreadable, 2 on a usage or
   setup error.
 - `baselines --seasons A-B [--positions ...] [--stats ...] [--baselines ...]
